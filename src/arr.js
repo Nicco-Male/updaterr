@@ -1,4 +1,4 @@
-// Tenký klient pro Radarr / Sonarr v3 API.
+// Thin client for Radarr / Sonarr v3 API.
 const LANGS = require('./languages');
 
 const SEARCH_TIMEOUT_MS = Math.max(30, Number(process.env.SEARCH_TIMEOUT_SEC) || 300) * 1000;
@@ -45,15 +45,15 @@ class ArrClient {
 
   status() { return this.get('/system/status', null, { timeoutMs: 10_000 }); }
 
-  // Interaktivní vyhledávání – prochází všechny indexery (Prowlarr). Může trvat i minutu+.
-  // S hodně indexery trvá hledání série i déle než výchozích 5 minut – SEARCH_TIMEOUT_SEC limit prodlouží.
+  // Interactive search – checks all indexers (Prowlarr). Can take more than a minute.
+  // With many indexers, series searches can take longer than the default 5 minutes – SEARCH_TIMEOUT_SEC extends the limit.
   searchReleases(params) { return this.get('/release', params, { timeoutMs: SEARCH_TIMEOUT_MS }); }
 
-  // Stažení releasu z cache posledního hledání (cache drží ~30 min).
+  // Download a release from the last search cache (cache lasts ~30 minutes).
   grab(guid, indexerId) { return this.post('/release', { guid, indexerId }, { timeoutMs: 120_000 }); }
 
-  // Sonarr: stažení s ručně zadaným seriálem a epizodami – obejde "Multi-season releases are not supported".
-  // (Sonarr 4: ReleaseController.DownloadRelease, větev ShouldOverride; quality a languages jsou povinné.)
+  // Sonarr: download with explicitly specified series and episodes – bypasses "Multi-season releases are not supported".
+  // (Sonarr 4: ReleaseController.DownloadRelease, ShouldOverride branch; quality and languages are mandatory.)
   grabOverride({ guid, indexerId, seriesId, episodeIds, quality, languages }) {
     return this.post('/release', { guid, indexerId, shouldOverride: true, seriesId, episodeIds, quality, languages }, { timeoutMs: 120_000 });
   }
@@ -64,7 +64,7 @@ class ArrClient {
     return d?.records || [];
   }
 
-  // removeFromClient=false: jen přestat sledovat ve frontě (torrent dál seeduje)
+  // removeFromClient=false: only stop monitoring it in the queue (torrent continues seeding)
   removeFromQueue(id, { blocklist = true, removeFromClient = true } = {}) {
     return this.del(`/queue/${id}`, { removeFromClient, blocklist, skipRedownload: true });
   }
@@ -75,8 +75,8 @@ class ArrClient {
 
   command(body) { return this.post('/command', body); }
 
-  // Jazyky jako objekty Radarru/Sonarru ({ id, name }) pro ruční import – ID se mezi Radarrem a Sonarrem liší,
-  // proto se berou z /language (jednou za běh)
+  // Languages as Radarr/Sonarr objects ({ id, name }) for manual import – IDs differ between Radarr and Sonarr,
+  // so retrieve them from /language (once per run).
   async languageObjs(codes) {
     this.langList ??= this.get('/language').catch((e) => { this.langList = null; throw e; });
     const list = await this.langList;

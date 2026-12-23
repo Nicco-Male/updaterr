@@ -1,6 +1,6 @@
 const test = require('node:test');
 const assert = require('node:assert');
-require('../src/i18n').setLocale('cs'); // testy ověřují české texty
+require('../src/i18n').setLocale('cs'); // Tests verify Czech text.
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
@@ -21,14 +21,14 @@ test('state.json: zápis nechá předchozí verzi jako .bak, poškozený soubor 
     assert.strictEqual(JSON.parse(fs.readFileSync(path.join(dir, 'state.json.bak'), 'utf8')).items.x.title, 'První');
     assert.ok(!fs.existsSync(path.join(dir, 'state.json.tmp')));
 
-    // Výpadek proudu: state.json useknutý
+    // Power outage: state.json is truncated.
     fs.writeFileSync(path.join(dir, 'state.json'), '{"items":{"x":');
     const b = quiet(() => new Store(dir));
     assert.strictEqual(b.s.items.x.title, 'První', 'obnoveno ze zálohy');
     assert.ok(fs.readdirSync(dir).some((f) => f.startsWith('state.json.broken-')), 'poškozený soubor zůstane k prozkoumání');
     assert.match(b.s.log.at(-1).msg, /obnoveno ze zálohy/);
 
-    // Přerušeno mezi přejmenováními: state.json chybí, záloha je
+    // Interrupted between renames: state.json is missing, backup exists.
     fs.rmSync(path.join(dir, 'state.json'), { force: true });
     fs.writeFileSync(path.join(dir, 'state.json.bak'), JSON.stringify({ items: { y: { key: 'y' } } }));
     assert.ok(quiet(() => new Store(dir)).s.items.y);

@@ -1,6 +1,6 @@
 const test = require('node:test');
 const assert = require('node:assert');
-require('../src/i18n').setLocale('cs'); // testy ověřují české texty
+require('../src/i18n').setLocale('cs'); // Tests verify Czech text.
 const { Downloads } = require('../src/downloads');
 const { DEFAULT_SETTINGS } = require('../src/store');
 
@@ -37,7 +37,7 @@ test('magnet bez metadat (velikost 0) není "stažený" a po příchodu metadat 
   const { dl, d, removed, rec } = setup();
   await at(0, () => dl.check(d, rec({ size: 0, sizeleft: 0 })));
   assert.strictEqual(d.parts[0].state, 'downloading', 'bez metadat se nesmí čekat na import');
-  // metadata dorazila po 1 h, pak se pomalu stahuje (1 GB/h)
+  // Metadata arrived after 1 h, then downloads slowly (1 GB/h).
   await at(1 * H, () => dl.check(d, rec({ size: 10 * GB, sizeleft: 10 * GB })));
   await at(2 * H, () => dl.check(d, rec({ size: 10 * GB, sizeleft: 9 * GB })));
   await at(3.5 * H, () => dl.check(d, rec({ size: 10 * GB, sizeleft: 8 * GB })));
@@ -68,7 +68,7 @@ test('cizí stažení téhož filmu se nepřevezme: známý hash, který ve fron
   const { dl, d } = setup();
   const foreign = [{ id: 22, movieId: 7, downloadId: 'RADARR', title: 'Film.2020.EN.2160p', status: 'downloading', size: 10 * GB, sizeleft: 5 * GB }];
   assert.strictEqual(dl.findInQueue(d, d.parts[0], foreign), null);
-  // Bez hashe se odhad použije, ale hash cizího záznamu se nepřevezme (úklid by ho smazal)
+  // Without a hash, use the estimate but do not adopt the hash of an external entry (cleanup would delete it).
   delete d.parts[0].downloadId;
   await at(0, () => dl.check(d, foreign));
   assert.strictEqual(d.parts[0].guessed, true);
@@ -114,21 +114,21 @@ test('výpadek qBittorrentu přes 30 min neoznačí stahování za ztracené –
     },
   };
   await at(0.1 * H, () => dl.check(d, rec({ downloadId: hash.toUpperCase(), size: 10 * GB, sizeleft: 5 * GB })));
-  // qBittorrent spadl → fronta Radarru je prázdná
+  // qBittorrent crashed → Radarr queue is empty.
   await at(0.7 * H, () => dl.check(d, []));
   assert.strictEqual(d.active, true);
   assert.match(d.message, /qBittorrent neodpovídá/);
   assert.deepStrictEqual(asked[0], [hash]);
   await at(10 * H, () => dl.check(d, []));
   assert.strictEqual(d.active, true, 'dokud qBittorrent neodpovídá, nic se neodepisuje');
-  // qBittorrent běží a torrent v něm je, jen ho Radarr nevidí → chvíli počkat
+  // qBittorrent is running and has the torrent, but Radarr cannot see it → wait a while.
   qbit = 'has';
   await at(1 * H, () => dl.check(d, []));
   assert.strictEqual(d.active, true);
   await at(6.2 * H, () => dl.check(d, []));
   assert.strictEqual(d.state, 'lost', 'po 6 h už ano');
 
-  // qBittorrent odpovídá a torrent v něm není → ztraceno hned po 30 min
+  // qBittorrent responds and does not have the torrent → lost immediately after 30 min.
   const s2 = setup();
   s2.dl.ctx.qbit = { enabled: true, version: async () => 'v5', byHashes: async () => [] };
   s2.d.parts[0].downloadId = hash;

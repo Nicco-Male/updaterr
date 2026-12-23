@@ -1,6 +1,6 @@
 const test = require('node:test');
 const assert = require('node:assert');
-require('../src/i18n').setLocale('cs'); // testy ověřují české texty
+require('../src/i18n').setLocale('cs'); // Tests verify Czech text.
 const C = require('../src/codec');
 const W = require('../src/watch');
 const { evaluateReleases, itemNeeds, combineCurrent } = require('../src/search');
@@ -47,7 +47,7 @@ test('hledaný formát: nabídne stejný jazyk v novějším kodeku, ne horší 
     rel('en-only', 'Movie.2020.1080p.BluRay.x265-GRP'),
     rel('720', 'Movie.2020.720p.BluRay.AV1.CZ.EN-GRP', { quality: { quality: { name: 'Bluray-720p', resolution: 720, source: 'bluray' } } }),
   ];
-  // bez nastavení se kodek neřeší – soubor CZ + EN 1080p nic nepotřebuje
+  // Without a codec setting, codecs are ignored – a CZ + EN 1080p file needs nothing.
   assert.deepStrictEqual(evaluateReleases(movie(), releases, mkCtx()).candidates, []);
 
   const hevc = evaluateReleases(movie(), releases, mkCtx({ 'radarr:7': 'hevc' })).candidates;
@@ -58,10 +58,10 @@ test('hledaný formát: nabídne stejný jazyk v novějším kodeku, ne horší 
   assert.deepStrictEqual(av1.map((c) => c.guid), ['av1']);
   assert.strictEqual(av1[0].vcodecName, 'AV1');
 
-  // soubor už v H.265 → s "H.265 / AV1" nic, s "Jen AV1" AV1
+  // File is already H.265 → nothing with "H.265 / AV1", AV1 with "Only AV1".
   assert.deepStrictEqual(evaluateReleases(movie({ vcodec: 2 }), releases, mkCtx({ 'radarr:7': 'hevc' })).candidates, []);
   assert.deepStrictEqual(evaluateReleases(movie({ vcodec: 2 }), releases, mkCtx({ 'radarr:7': 'av1' })).candidates.map((c) => c.guid), ['av1']);
-  // kodek souboru neznámý → neřešit
+  // Unknown file codec → ignore it.
   assert.deepStrictEqual(evaluateReleases(movie({ vcodec: null }), releases, mkCtx({ 'radarr:7': 'av1' })).candidates, []);
 });
 

@@ -1,9 +1,9 @@
-// Analýza zvukových stop (ffprobe) a kontrola synchronizace dvou stop přes korelaci zvukové obálky.
+// Analyze audio tracks (ffprobe) and check synchronization between two tracks using audio envelope correlation.
 //
-// Dabing a originál sdílejí hudbu a ruchy (M&E), takže "obálka" hlasitosti (nástupy zvuků) obou stop
-// koreluje. V několika místech filmu najdeme posun, při kterém se obálky nejlépe překrývají. Když všechna
-// místa dávají stejný posun, stopa sedí (případně s konstantním zpožděním, které při slučování vyrovnáme).
-// Když se posun mezi místy liší, jde o jiný střih nebo jinou rychlost → nesloučit.
+// Dub and original share music and effects (M&E), so the amplitude envelope (sound onsets) of both tracks
+// correlates. At several movie positions, find the offset that aligns the envelopes best. If all
+// positions yield the same offset, the track matches (possibly with a constant delay corrected during merging).
+// If the offsets differ between positions, it is a different cut or speed → do not merge.
 const { execFile, spawn } = require('node:child_process');
 const fs = require('node:fs');
 const os = require('node:os');
@@ -11,11 +11,11 @@ const L = require('./lang');
 const LANGS = require('./languages');
 const I18N = require('./i18n');
 
-const RATE = 8000;        // Hz pro analýzu
-const HOP = 80;           // vzorků na bod obálky → 10 ms
-const FPS = RATE / HOP;   // 100 bodů obálky za sekundu
+const RATE = 8000;        // Hz for analysis.
+const HOP = 80;           // Samples per envelope point → 10 ms.
+const FPS = RATE / HOP;   // 100 envelope points per second.
 
-// okCodes: mkvmerge vrací 1 při pouhých varováních
+// okCodes: mkvmerge returns 1 for warnings only.
 function run(cmd, args, { timeoutMs = 120_000, maxBuffer = 64 * 1024 * 1024, okCodes = [0] } = {}) {
   return new Promise((resolve, reject) => {
     execFile(cmd, args, { timeout: timeoutMs, maxBuffer, encoding: 'utf8' }, (err, stdout, stderr) => {
@@ -25,14 +25,14 @@ function run(cmd, args, { timeoutMs = 120_000, maxBuffer = 64 * 1024 * 1024, okC
   });
 }
 
-// Jazyk stopy: značka v souboru, případně název stopy ("CZ dabing", "Czech DD 5.1", "Original")
+// Track language: file tag or track title ("CZ dabing", "Czech DD 5.1", "Original").
 function streamLang(s) {
   const tag = L.normLangCode(s.tags?.language);
   if (tag) return { lang: tag, from: 'tag' };
   const words = String(s.tags?.title || '').toLowerCase().split(/[^\p{L}\p{N}]+/u).filter(Boolean);
   const named = words.map(LANGS.fromToken).find(Boolean);
   if (named) return { lang: named, from: 'title' };
-  // "Dabing" bez jazyka = dabing v primárním jazyce, "Original" = druhý jazyk (obvykle originál)
+  // "Dabing" without a language = primary-language dub; "Original" = secondary language (typically original).
   const pri = LANGS.get(L.primary());
   if (pri && words.some((w) => pri.dub.includes(w))) return { lang: pri.code, from: 'title' };
   if (L.secondary() && words.includes('original')) return { lang: L.secondary(), from: 'title' };
@@ -50,8 +50,8 @@ async function probe(file) {
   const streams = d.streams || [];
   const v = streams.find((s) => s.codec_type === 'video' && !s.disposition?.attached_pic);
   const audio = streams.filter((s) => s.codec_type === 'audio').map((s, i) => ({
-    index: s.index,           // index ve všech streamech (pro ffmpeg -map 0:N)
-    audioIndex: i,            // pořadí mezi audio stopami
+    index: s.index,           // Index among all streams (for ffmpeg -map 0:N).
+    audioIndex: i,            // Index among audio tracks.
     codec: s.codec_name,
     channels: s.channels,
     sampleRate: Number(s.sample_rate) || 0,
@@ -63,7 +63,7 @@ async function probe(file) {
   return {
     file,
     duration: Number(d.format?.duration) || 0,
-    // ffmpeg -ss počítá od začátku souboru; kvůli zpožděným stopám/souborům přepočítáváme na časovou osu kontejneru
+    // ffmpeg -ss counts from the beginning of the file; account for delayed tracks/files by mapping to the container timeline.
     startTime: Number(d.format?.start_time) || 0,
     size: Number(d.format?.size) || 0,
     video: v ? { codec: v.codec_name, width: v.width, height: v.height, fps: parseFps(v.avg_frame_rate || v.r_frame_rate) } : null,
@@ -71,14 +71,14 @@ async function probe(file) {
   };
 }
 
-// Skutečná snímková frekvence z časových značek snímků. Hlavička MKV bývá zaokrouhlená na celé ms
-// (42 ms/snímek → „23,810 fps“), přestože video má 23,976 fps – rozhodovat podle ní by mohlo zbytečně odmítnout.
+// Actual frame rate from frame timestamps. An MKV header is often rounded to whole ms
+// (42 ms/frame → "23.810 fps") despite 23.976 fps video – relying on it could unnecessarily reject a match.
 function fpsFromPts(pts) {
   const t = pts.filter(Number.isFinite).sort((a, b) => a - b);
   return t.length > 10 && t[t.length - 1] > t[0] ? (t.length - 1) / (t[t.length - 1] - t[0]) : 0;
 }
 
-// Měří 60 s videa od 10 % délky (mimo úvodní logo)
+// Measure 60 s of video from 10% of its duration (past the opening logo).
 async function measureFps({ file, duration = 0, startTime = 0 }) {
   const from = startTime + Math.max(0, Math.round(duration * 0.1));
   const out = await run('ffprobe', ['-v', 'error', '-select_streams', 'v:0', '-read_intervals', `${from}%+60`,
@@ -86,15 +86,15 @@ async function measureFps({ file, duration = 0, startTime = 0 }) {
   return fpsFromPts(out.split('\n').map((l) => parseFloat(l)));
 }
 
-// --- Jiná rychlost donoru (PAL 25 fps vs 23,976 fps) ------------------------------------------------
-// Zvuk je časový, ne snímkový: jiná snímková frekvence sama o sobě nevadí (29,97 s telecine má stejnou délku).
-// Vadí jen jiná rychlost obsahu – typicky televizní/PAL release, kde se 23,976 fps film pustí na 25 fps
-// a je o 4,3 % kratší. Takový zvuk jde zpomalit zpátky na tempo stávajícího souboru (retime).
-// speed = kolikrát rychleji běží obsah donoru než stávající soubor (PAL: 25 / 23,976 = 1,0427).
+// --- Different donor speed (PAL 25 fps vs 23.976 fps) ------------------------------------------------
+// Audio is time-based, not frame-based: a different frame rate alone is fine (29.97 with telecine has the same duration).
+// Only a different content speed matters – typically a TV/PAL release with a 23.976 fps film played at 25 fps
+// and 4.3% shorter. Slow this audio back to the original file's tempo (retime).
+// speed = how much faster donor content runs than the existing file (PAL: 25 / 23.976 = 1.0427).
 const STD_FPS = [24000 / 1001, 24, 25, 30000 / 1001, 30];
 const SPEEDS = [...new Set(STD_FPS.flatMap((a) => STD_FPS.map((b) => a / b)).filter((r) => r !== 1 && Math.abs(r - 1) < 0.06).map((r) => r.toFixed(6)))].map(Number);
 
-// Nejbližší standardní poměr rychlostí (25/23,976, 24/23,976, 25/24, …) v toleranci; jinak null
+// Closest standard speed ratio (25/23.976, 24/23.976, 25/24, …) within tolerance; otherwise null.
 function snapSpeed(r, tol = 0.003) {
   if (!(r > 0)) return null;
   const best = SPEEDS.reduce((a, b) => (Math.abs(b / r - 1) < Math.abs(a / r - 1) ? b : a));
@@ -102,26 +102,26 @@ function snapSpeed(r, tol = 0.003) {
 }
 
 /**
- * Rychlosti donoru k vyzkoušení, nejpravděpodobnější napřed (vždy obsahuje 1).
- * Rozdíl fps je jen podezření – rozhoduje, jestli k němu sedí i délka (PAL release je o 4 % kratší),
- * a nakonec synchronizace. Délka sama (bez rozdílu fps) mívá jinou příčinu (titulky na konci, jiný střih).
+ * Donor speeds to try, most likely first (always contains 1).
+ * An fps difference is only a hint – duration must also fit (a PAL release is 4% shorter),
+ * and ultimately synchronization confirms it. Duration alone (without an fps difference) often has another cause (end credits, different cut).
  */
 function speedCandidates({ targetFps = 0, donorFps = 0, targetDur = 0, donorDur = 0 }) {
   const byFps = targetFps > 0 && donorFps > 0 && Math.abs(donorFps / targetFps - 1) > 0.0005 ? snapSpeed(donorFps / targetFps) : null;
   const durRatio = targetDur > 0 && donorDur > 0 ? targetDur / donorDur : 1;
   if (!byFps) {
-    // Stejná fps, ale délka sedí na zrychlenou verzi (video převedené zpátky, zvuk ne) – zkusit až jako druhé
+    // Same fps, but duration matches sped-up version (video converted back, audio not) – try this second.
     const byDur = Math.abs(durRatio - 1) > 0.02 ? snapSpeed(durRatio, 0.005) : null;
     return byDur ? [1, byDur] : [1];
   }
-  // Délka blíž zrychlené verzi než stejné → napřed přepočet; jinak (telecine, stejná délka) napřed beze změny
+  // Duration closer to sped-up version than same-speed → retime first; otherwise (telecine, same duration) try unchanged first.
   return Math.abs(Math.log(durRatio / byFps)) < Math.abs(Math.log(durRatio)) ? [byFps, 1] : [1, byFps];
 }
 
 /**
- * Rychlost z měření, kde posun v průběhu filmu rovnoměrně narůstá (malý rozdíl jako 24 vs 23,976 fps:
- * za minutu jen 60 ms, takže jednotlivá místa korelují, ale posun se mění). Lineární proložení
- * spolehlivých míst; null, když body na přímce neleží nebo poměr není standardní.
+ * Speed inferred from measurements where offset grows uniformly through the movie (a small difference such as 24 vs 23.976 fps:
+ * only 60 ms per minute, so individual positions correlate, but offset changes). Linear fit of
+ * reliable positions; null if points are not on a line or the ratio is not standard.
  */
 function driftSpeed(anchors, { minZ = 7, toleranceMs = 60 } = {}) {
   const v = (anchors || []).filter((a) => a.z >= minZ);
@@ -130,14 +130,14 @@ function driftSpeed(anchors, { minZ = 7, toleranceMs = 60 } = {}) {
   const my = v.reduce((s, a) => s + a.offsetMs, 0) / v.length;
   const sxx = v.reduce((s, a) => s + (a.at - mx) ** 2, 0);
   if (!sxx) return null;
-  const slope = v.reduce((s, a) => s + (a.at - mx) * (a.offsetMs - my), 0) / sxx; // ms za sekundu
+  const slope = v.reduce((s, a) => s + (a.at - mx) * (a.offsetMs - my), 0) / sxx; // Milliseconds per second.
   if (v.some((a) => Math.abs(my + slope * (a.at - mx) - a.offsetMs) > toleranceMs)) return null;
-  // Obsah donoru v čase T stávajícího souboru je v čase T / speed → posun T·(1 − 1/speed)
+  // Donor content at time T in the existing file occurs at time T / speed → offset T·(1 − 1/speed).
   return snapSpeed(1 / (1 - slope / 1000), 0.0003);
 }
 
-// Kodek a datový tok přepočítané stopy: AAC zůstane AAC, ostatní (AC-3, E-AC-3, DTS, TrueHD…) → E-AC-3
-// (víc než 5.1 se smíchá do 5.1 – enkodér E-AC-3 víc neumí)
+// Codec and bitrate of the retimed track: AAC stays AAC, others (AC-3, E-AC-3, DTS, TrueHD…) → E-AC-3
+// (more than 5.1 is downmixed to 5.1 – the E-AC-3 encoder does not support more).
 function retimeCodec(a) {
   const ch = Math.min(6, a.channels || 2);
   const src = Math.round((a.bitRate || 0) / 1000);
@@ -146,9 +146,9 @@ function retimeCodec(a) {
 }
 
 /**
- * Zvuková stopa `stream` souboru `file` přepočítaná na tempo stávajícího souboru → `out` (Matroska, jedna stopa).
- * pitch: 'keep' = jen tempo (atempo, výška hlasu zůstane, jaká je v donoru),
- *        'restore' = tempo i výška (asetrate – vrátí zvýšení, které PAL zrychlení bez korekce způsobí).
+ * Retime audio stream 'stream' from 'file' to the current file tempo → 'out' (Matroska, single track).
+ * pitch: 'keep' = tempo only (atempo; retain donor pitch),
+ *        'restore' = tempo and pitch (asetrate – reverse pitch increase caused by uncorrected PAL speedup).
  */
 async function retime({ file, audio }, speed, out, { pitch = 'keep', lang = null, timeoutMs = 90 * 60e3 } = {}) {
   const { codec, channels, kbps } = retimeCodec(audio);
@@ -156,7 +156,7 @@ async function retime({ file, audio }, speed, out, { pitch = 'keep', lang = null
   const filter = pitch === 'restore'
     ? `asetrate=${(sr / speed).toFixed(4)},aresample=${sr}`
     : `atempo=${(1 / speed).toFixed(8)}`;
-  // E-AC-3 umí jen 48 / 44,1 / 32 kHz
+  // E-AC-3 supports only 48 / 44.1 / 32 kHz.
   const outRate = codec === 'aac' || [48000, 44100, 32000].includes(sr) ? sr : 48000;
   await run('ffmpeg', ['-v', 'error', '-y', '-i', file, '-map', `0:${audio.index}`, '-vn', '-sn', '-dn',
     '-af', filter, '-ac', String(channels), '-ar', String(outRate), '-c:a', codec, '-b:a', `${kbps}k`,
@@ -164,11 +164,11 @@ async function retime({ file, audio }, speed, out, { pitch = 'keep', lang = null
   return { codec, channels, kbps };
 }
 
-// Kontrola na pozadí: ffmpeg s nejnižší prioritou CPU i disku (ionice v Alpine je, jinde se přeskočí)
+// Background check: ffmpeg with lowest CPU and disk priority (ionice is available in Alpine; skipped elsewhere).
 const IONICE = ['/usr/bin/ionice', '/bin/ionice'].find((f) => fs.existsSync(f));
 
-// Dekóduje úsek jedné nebo více stop téhož souboru do mono PCM 8 kHz (pole Float32Array, jedno na stopu).
-// Víc stop = jedno čtení souboru (každá stopa má vlastní rouru). `start` je čas na ose kontejneru.
+// Decode a segment of one or more tracks in the same file into mono 8 kHz PCM (one Float32Array per track).
+// Multiple tracks = read the file once (each track gets its own pipe). start is time on the container timeline.
 function decode({ file, startTime = 0 }, streams, start, duration, { lowPriority = false } = {}) {
   start -= startTime;
   return new Promise((resolve, reject) => {
@@ -176,7 +176,7 @@ function decode({ file, startTime = 0 }, streams, start, duration, { lowPriority
     streams.forEach((s, k) => args.push('-map', `0:${s}`, '-ac', '1', '-ar', String(RATE), '-f', 's16le', `pipe:${3 + k}`));
     const [cmd, pre] = lowPriority && IONICE ? [IONICE, ['-c', '3', 'ffmpeg']] : ['ffmpeg', []];
     const p = spawn(cmd, [...pre, ...args], { stdio: ['ignore', 'ignore', 'pipe', ...streams.map(() => 'pipe')] });
-    if (lowPriority) try { os.setPriority(p.pid, 19); } catch { /* proces už skončil */ }
+    if (lowPriority) try { os.setPriority(p.pid, 19); } catch { /* The process has already ended. */ }
     const chunks = streams.map(() => []);
     let err = '';
     streams.forEach((s, k) => p.stdio[3 + k].on('data', (c) => chunks[k].push(c)));
@@ -199,12 +199,12 @@ function decode({ file, startTime = 0 }, streams, start, duration, { lowPriority
 
 const pcm = (src, start, duration, opts) => decode(src, [src.stream], start, duration, opts).then((x) => x[0]);
 
-// --- Výška zvuku po přepočtu rychlosti ----------------------------------------------------------------
-const SPEC_N = 1024;                       // 128 ms při 8 kHz, rozlišení 7,8 Hz
+// --- Audio pitch after speed conversion ----------------------------------------------------------------
+const SPEC_N = 1024;                       // 128 ms at 8 kHz, resolution 7.8 Hz.
 const SPEC_LO = Math.round((150 * SPEC_N) / RATE);
 const SPEC_HI = Math.round((3400 * SPEC_N) / RATE);
 
-// Amplitudové spektrum (radix-2 FFT, Hannovo okno)
+// Amplitude spectrum (radix-2 FFT, Hann window).
 function magnitude(x) {
   const n = x.length;
   const re = new Float64Array(n), im = new Float64Array(n);
@@ -232,7 +232,7 @@ function magnitude(x) {
   return m;
 }
 
-// Spektra po 64 ms: log-amplituda minus klouzavý průměr (zůstanou tónové vrcholy, ne celkové zabarvení)
+// Spectra every 64 ms: log amplitude minus moving average (retain tonal peaks, not the overall coloration).
 function spectra(samples) {
   const out = [];
   for (let s = 0; s + SPEC_N <= samples.length; s += SPEC_N / 2) {
@@ -249,7 +249,7 @@ function spectra(samples) {
   return out;
 }
 
-// Korelace spektra r se spektrem d čteným na frekvencích ×f (f > 1 = d je vyšší než r)
+// Correlation of spectrum r with spectrum d read at frequencies ×f (f > 1 = d is higher than r).
 function specCorr(r, d, f) {
   let sx = 0, sy = 0, sxx = 0, syy = 0, sxy = 0, n = 0;
   for (let k = SPEC_LO; k <= SPEC_HI && k * f < d.length - 1; k++) {
@@ -261,12 +261,12 @@ function specCorr(r, d, f) {
 }
 
 /**
- * Je donor (už přepočtený na správné tempo) vyšší o `speed`? PAL zrychlení bez korekce zvedne i výšku
- * (hlasy o 0,7 půltónu výš) – pak se má přepočítat i výška, jinak jen tempo. Hudba a ruchy jsou v dabingu
- * i originálu stejné, takže v zarovnaných místech se spektra shodují – buď beze změny, nebo posunutá o `speed`.
- * Vrací { raised: true/false/null (nejde poznat), same, shifted } – průměrné korelace spekter.
+ * Is the donor (already retimed) higher in pitch by speed? Uncorrected PAL speedup also raises pitch
+ * (voices 0.7 semitones higher) – in this case correct pitch as well, otherwise only tempo. Music and effects are the same in
+ * dub and original, so spectra at aligned positions match either unchanged or shifted by speed.
+ * Returns { raised: true/false/null (unknown), same, shifted } – average spectrum correlations.
  */
-// Na Skyfallu (CZ proti EN): správná varianta ~0,35–0,40, špatná ~−0,02 → rozhoduje rozdíl nad `margin`.
+// Skyfall (Czech vs English): correct option ~0.35–0.40, incorrect ~−0.02 → the difference must exceed margin.
 async function pitchCheck(ref, donor, { offsetMs = 0, speed, times, segmentSec = 20, margin = 0.08 }) {
   let same = 0, shifted = 0, frames = 0;
   for (const t of times.slice(0, 6)) {
@@ -285,7 +285,7 @@ async function pitchCheck(ref, donor, { offsetMs = 0, speed, times, segmentSec =
   return { raised: shifted - same > margin ? true : same - shifted > margin ? false : null, same: r3(same), shifted: r3(shifted) };
 }
 
-// Obálka nástupů: log-energie v 10ms oknech → kladná derivace → z-normalizace
+// Onset envelope: log energy in 10 ms windows → positive derivative → z-normalization.
 function envelope(samples) {
   const n = Math.floor(samples.length / HOP);
   const e = new Float32Array(n);
@@ -306,7 +306,7 @@ function envelope(samples) {
   return o;
 }
 
-// Najde posun b vůči a (v bodech obálky) v rozsahu ±maxLag. a je kratší úsek, b je delší o 2*maxLag.
+// Find offset of b relative to a (in envelope points) within ±maxLag. a is shorter; b is longer by 2*maxLag.
 function bestLag(a, b, maxLag) {
   const scores = new Float32Array(2 * maxLag + 1);
   for (let L = -maxLag; L <= maxLag; L++) {
@@ -317,14 +317,14 @@ function bestLag(a, b, maxLag) {
   }
   let best = 0;
   for (let i = 1; i < scores.length; i++) if (scores[i] > scores[best]) best = i;
-  // "Výraznost" vrcholu: kolik směrodatných odchylek nad ostatními posuny (mimo okolí vrcholu)
+  // Peak prominence: how many standard deviations above other offsets (excluding the peak neighborhood).
   let mean = 0, cnt = 0;
   for (let i = 0; i < scores.length; i++) if (Math.abs(i - best) > 5) { mean += scores[i]; cnt++; }
   mean /= cnt || 1;
   let v = 0;
   for (let i = 0; i < scores.length; i++) if (Math.abs(i - best) > 5) v += (scores[i] - mean) ** 2;
   const sd = Math.sqrt(v / (cnt || 1)) || 1e-9;
-  // Jemnější odhad (parabola přes vrchol)
+  // Finer estimate (parabolic interpolation across the peak).
   let frac = 0;
   if (best > 0 && best < scores.length - 1) {
     const y0 = scores[best - 1], y1 = scores[best], y2 = scores[best + 1];
@@ -334,7 +334,7 @@ function bestLag(a, b, maxLag) {
   return { lag: best - maxLag + frac, peak: scores[best], z: (scores[best] - mean) / sd };
 }
 
-// Pořadí měřených míst tak, aby i prvních pár pokrylo celý film (0, 7, 4, 2, 5, 1, 3, 6 pro 8 míst)
+// Order measurement positions so even the first few span the entire film (0, 7, 4, 2, 5, 1, 3, 6 for eight positions).
 function spreadOrder(n) {
   const out = n > 1 ? [0, n - 1] : [0];
   for (let step = (n - 1) / 2; out.length < n && step >= 0.5; step /= 2) {
@@ -344,7 +344,7 @@ function spreadOrder(n) {
   return out;
 }
 
-// Nejpočetnější skupina posunů, které se od sebe liší nejvýš o toleranceMs
+// Largest group of offsets that differ by at most toleranceMs.
 function tightestCluster(offsets, toleranceMs) {
   const s = [...offsets].sort((x, y) => x - y);
   let best = 0;
@@ -356,8 +356,8 @@ function tightestCluster(offsets, toleranceMs) {
 }
 
 /**
- * Výsledek z naměřených míst ({ at, offsetMs, z }, v pořadí podle času).
- * `anchors` = kolik míst se mělo měřit; při předčasném ukončení jich je v results míň.
+ * Result from measured positions ({ at, offsetMs, z }, in chronological order).
+ * anchors = number of positions planned; results contains fewer if the measurement ends early.
  */
 function syncVerdict(results, { anchors = results.length, minZ = 7, toleranceMs = 60, minValid = 5 } = {}) {
   const valid = results.filter((r) => r.z >= minZ);
@@ -378,9 +378,9 @@ function syncVerdict(results, { anchors = results.length, minZ = 7, toleranceMs 
 }
 
 /**
- * Smí měření skončit dřív? Ano, když už je výsledek jistý:
- *  - shoduje se nadpoloviční většina všech míst → ať zbylá místa vyjdou jakkoli, medián zůstane ve shodné skupině,
- *  - nebo už ani zbylá místa nemůžou dát potřebný počet platných měření.
+ * Can measurement end early? Yes, if the result is already certain:
+ *  - a majority of all positions agree → whatever the remaining positions yield, the median stays in the matching group,
+ *  - or the remaining positions cannot provide enough valid measurements.
  */
 function canStopEarly(results, { anchors, minZ = 7, toleranceMs = 60, minValid = 5 }) {
   const valid = results.filter((r) => r.z >= minZ);
@@ -389,18 +389,18 @@ function canStopEarly(results, { anchors, minZ = 7, toleranceMs = 60, minValid =
 }
 
 /**
- * Porovná stopu `donor` se stopou `ref` ({ file, stream, duration, startTime } – stream = index z probe()).
- * Vrací { ok, offsetMs, anchors, matched, reason }.
- * offsetMs = o kolik je potřeba donor posunout (mkvmerge --sync TID:offsetMs), aby seděl na ref.
- * times: měřit v daných místech (s); earlyStop: skončit, jakmile je výsledek jistý (šetří čtení disku); lowPriority: ffmpeg s nízkou prioritou.
- * Obě stopy ze stejného souboru se dekódují jedním čtením.
+ * Compare donor track with reference track ({ file, stream, duration, startTime } – stream = index from probe()).
+ * Returns { ok, offsetMs, anchors, matched, reason }.
+ * offsetMs = shift needed for donor (mkvmerge --sync TID:offsetMs) to align with ref.
+ * times: measure at specified positions (s); earlyStop: stop when certain (save disk reads); lowPriority: run ffmpeg at low priority.
+ * Both tracks in the same file are decoded in one read.
  */
 async function checkSync(ref, donor, { maxOffsetSec = 30, segmentSec = 60, anchors = 8, times = null, minZ = 7, toleranceMs = 60, minValid = 5, earlyStop = false, lowPriority = false } = {}) {
   const dur = Math.min(ref.duration, donor.duration + maxOffsetSec);
   if (!dur || dur < segmentSec * 3) return { ok: false, reason: I18N.t('sync.verdict.tooShort') };
   const maxLag = Math.round(maxOffsetSec * FPS);
   const sameFile = ref.file === donor.file && (ref.startTime || 0) === (donor.startTime || 0);
-  // `times` = měřit přesně v těchto místech (s) místo rovnoměrně rozložených
+  // times = measure exactly at these positions (s) rather than evenly spaced positions.
   const points = times || [...Array(anchors).keys()].map((k) => dur * (0.08 + (0.84 * k) / Math.max(1, anchors - 1)));
   anchors = points.length;
   const vopts = { anchors, minZ, toleranceMs, minValid };
@@ -409,7 +409,7 @@ async function checkSync(ref, donor, { maxOffsetSec = 30, segmentSec = 60, ancho
     const start = Math.min(points[k], ref.duration - segmentSec - 1);
     let ra, da;
     if (sameFile) {
-      // Jedno okno pro obě stopy; ref je jeho prostředek (začátek zarovnaný na celé body obálky)
+      // One window for both tracks; ref is its center (start aligned to whole envelope points).
       const [wr, wd] = await decode(ref, [ref.stream, donor.stream], start - maxOffsetSec, segmentSec + 2 * maxOffsetSec, { lowPriority });
       const winStart = Math.max(ref.startTime || 0, start - maxOffsetSec);
       const off = Math.round(((start - winStart) * RATE) / HOP) * HOP;
@@ -423,7 +423,7 @@ async function checkSync(ref, donor, { maxOffsetSec = 30, segmentSec = 60, ancho
     }
     const a = envelope(ra);
     let b = envelope(da);
-    // Začátek filmu: donor nejde číst před 0 → doplnit nulami zleva
+    // Start of the movie: donor cannot be read before 0 → pad with zeros on the left.
     const missing = Math.round(Math.max(0, maxOffsetSec - start + (donor.startTime || 0)) * FPS);
     if (missing) { const nb = new Float32Array(b.length + missing); nb.set(b, missing); b = nb; }
     const r = bestLag(a, b, maxLag);
@@ -434,11 +434,11 @@ async function checkSync(ref, donor, { maxOffsetSec = 30, segmentSec = 60, ancho
   return syncVerdict(results, vopts);
 }
 
-// Místa (s), kde stopy spolehlivě korelovaly – výsledek úpravy se ověřuje právě tam. V tichých místech
-// (dialog bez hudby) vychází shoda náhodně a rovnoměrně rozložená místa pak neprojdou ani u souboru, který sedí.
+// Positions (s) where tracks correlated reliably – verify the changed result at these positions. In quiet sections
+// (dialogue without music), correlation can be random and evenly spaced samples might fail even for matching files.
 const reliableTimes = (r, minZ = 7) => (r?.anchors || []).filter((a) => a.z >= minZ).map((a) => a.at);
 
-// Volby checkSync pro ověření výsledku: spolehlivá místa z měření před úpravou, jinak `fallback`
+// checkSync options for verifying output: reliable pre-edit measurement positions, otherwise fallback.
 function verifyOpts(measured, fallback, base = { maxOffsetSec: 10 }) {
   const times = reliableTimes(measured);
   return times.length >= 3 ? { ...base, times, minValid: Math.max(3, Math.ceil(times.length * 0.6)) } : fallback;

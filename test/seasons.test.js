@@ -1,6 +1,6 @@
 const test = require('node:test');
 const assert = require('node:assert');
-require('../src/i18n').setLocale('cs'); // testy ověřují české texty
+require('../src/i18n').setLocale('cs'); // tests assert Czech messages
 const S = require('../src/seasons');
 const { evaluateReleases, evaluateEpisodeSet, rejectProposal, expireStaleProposals } = require('../src/search');
 const { Downloads } = require('../src/downloads');
@@ -12,17 +12,17 @@ test('rozsahy sérií v názvu', () => {
     ['Peaky Blinders S01-S02 (CZ) / S03-S06 (EN)', [1, 2, 3, 4, 5, 6]],
     ['Mr.Robot.S01-4.S01-04.COMPLETE.1080p.BluRay.WEB.10bit.DD5.1', [1, 2, 3, 4]],
     ['Mr. Robot (S01 - S04)(2015 - 2019)(EN, GE, PL, FR, CZ)', [1, 2, 3, 4]],
-    ['Mr Robot S01 S04 1080p BluRay REMUX', [1, 2, 3, 4]],             // pomlčku indexer zahodil
+    ['Mr Robot S01 S04 1080p BluRay REMUX', [1, 2, 3, 4]],             // indexer removed the dash
     ['Mr.Robot.S01.S02.S03.Complete.1080p.AMZN.WEB-DL', [1, 2, 3]],
     ['Mr Robot All Seasons S01 S02 S03 S04', [1, 2, 3, 4]],
-    ['Mr.Robot.S01.S01.COMPLETE.1080p.10bit.BluRay', [1]],             // duplicitní zápis jedné série
+    ['Mr.Robot.S01.S01.COMPLETE.1080p.10bit.BluRay', [1]],             // duplicate notation for one season
     ['Mr. Robot SEASON 1 4 S01 S04 COMPLETE 720p 10bit', [1, 2, 3, 4]],
     ['The Office Seasons 1 to 9 720p', [1, 2, 3, 4, 5, 6, 7, 8, 9]],
     ['Comeback 1.-2. série (2008) CZ', [1, 2]],
     ['Most! 1. série 1080p', [1]],
     ['Mr. Robot (2015) Season 01 S01 (1080p Bluray x265 HEVC 10bit)', [1]],
-    ['Show Season 2 10bit 1080p', [2]],                                // "10bit" není série
-    ['Show.S01-1080p.WEB', [1]],                                       // "-1080p" není rozsah
+    ['Show Season 2 10bit 1080p', [2]],                                // "10bit" is not a season
+    ['Show.S01-1080p.WEB', [1]],                                       // "-1080p" is not a range
     ['Mr.Robot S01E01 (2015)(CZ/EN)[720pHD]', [1]],
     ['Pelíšky (1999)[1080p]', []],
   ];
@@ -34,7 +34,7 @@ test('části názvu s vlastním jazykem', () => {
     { text: 'Peaky Blinders S01-S02 (CZ)', seasons: [1, 2] },
     { text: 'S03-S06 (EN)', seasons: [3, 4, 5, 6] },
   ]);
-  // "(CZ/EN)" se nedělí
+  // do not split "(CZ/EN)"
   assert.deepStrictEqual(S.seasonCoverage('Mr. Robot S01-S04 (CZ/EN)[1080p]').segments, []);
   assert.deepStrictEqual(S.seasonCoverage('Dark S01-S03 (CZ/EN) + Extras').segments, []);
   assert.strictEqual(S.formatSeasons([1, 2, 3]), '01.–03.');
@@ -42,7 +42,7 @@ test('části názvu s vlastním jazykem', () => {
   assert.strictEqual(S.formatSeasons([2]), '02.');
 });
 
-// --- vyhodnocení ----------------------------------------------------------------------
+// --- evaluation ---
 
 const season = (n, tier, extra = {}) => ({
   key: `sonarr:10:${n}`, app: 'sonarr', arrId: 10, season: n, title: 'Mr. Robot', origLang: 'en', episodeCount: 10,
@@ -76,7 +76,7 @@ test('balík více sérií → jeden kandidát pro všechny lepší série', () 
   assert.strictEqual(m.tier, 3);
   assert.ok(m.arr.quality && m.arr.languages, 'pro override je potřeba kvalita a jazyky');
 
-  // vypnuto v nastavení → nic
+  // disabled in settings: nothing
   assert.strictEqual(evaluateReleases(s1, releases, mkCtx({ multiSeasonPacks: false }), { siblings }).multi.length, 0);
 });
 
@@ -91,7 +91,7 @@ test('různý jazyk pro různé série v jednom balíku', () => {
   assert.deepStrictEqual(multi[0].seasonTiers, { 1: 2, 2: 2, 3: 1, 4: 1, 5: 1, 6: 1 });
   assert.strictEqual(multi[0].tier, 2);
 
-  // hledaná série v balíku nezlepší → kandidát patří jiné sérii
+  // pack does not improve the wanted season; candidate belongs to a different season
   const s4 = { ...season(4, 1), title: 'Peaky Blinders' };
   const sib4 = Object.fromEntries([1, 2, 3, 5, 6].map((n) => [n, season(n, 1)]));
   assert.strictEqual(evaluateReleases(s4, [r], ctx, { siblings: sib4 }).multi.length, 0);
@@ -136,14 +136,14 @@ test('sada epizod, když balík není', () => {
   assert.strictEqual(set.res, 720, 'rozlišení z názvu, když ho Sonarr nezná');
   assert.ok(set.warnings.some((w) => w.includes('nižší')));
 
-  // E02 bez lepšího releasu → žádná sada
+  // no better release for E02: no set
   assert.strictEqual(evaluateEpisodeSet(item, releases.slice(0, 2), ctx, { episodes, files }), null);
-  // jeden release pro dvě epizody (S01E01-02)
+  // one release covers two episodes (S01E01-02)
   const both = evaluateEpisodeSet(item, [ep('e12', [1, 2], 'Mr.Robot S01E01-02 (CZ/EN)[1080p]')], ctx, { episodes, files });
   assert.deepStrictEqual(both.parts.map((p) => p.episodeIds), [[588, 589]]);
 });
 
-// --- stažení ------------------------------------------------------------------------
+// --- download ---
 
 function fakeCtx() {
   const calls = [];
@@ -197,7 +197,7 @@ test('stažení balíku více sérií přes Sonarr override a import jen nahrazo
   assert.strictEqual(p.status, 'grabbed');
   await assert.rejects(() => { store.s.proposals.p2 = { id: 'p2', itemKey: 'sonarr:10:3', status: 'pending', candidates: [{ guid: 'z', searchedAt: Date.now() }] }; return ctx.downloads.grab('p2', 0); }, /už jedno stahování běží/);
 
-  // Sonarr import zablokoval → vynucený import jen souborů ze S01–S03
+  // Sonarr blocked import: force import of files from S01-S03 only
   d.parts[0].downloadId = 'HASH';
   await ctx.downloads.forceImport(d, d.parts[0]);
   const cmd = calls.find((c) => c[0] === 'command')[1];
@@ -271,7 +271,7 @@ test('změna souborů v knihovně zneplatní čekající návrh a spustí nové 
   assert.strictEqual(ctx.store.s.proposals.first.status, 'pending', 'první stažení řeší firstgrab');
   assert.deepStrictEqual(queued, [s4.key]);
 
-  // balík více sérií: změna v kterékoli z nich
+  // multi-season pack: change in any season
   ctx.store.s.proposals = { multi: pend('multi', { groupKey: 'sonarr:10:multi', itemKey: s4.key, itemKeys: [s4.key, s5.key], current: { fileIds: [...s4.current.fileIds, ...s5.current.fileIds] } }) };
   assert.strictEqual(expireStaleProposals(ctx), 0);
   s5.current = { ...s5.current, fileIds: [501, 503] };
@@ -301,7 +301,7 @@ test('vynucený import filmu s nerozparsovatelným názvem – kvalita a jazyky 
   assert.deepStrictEqual(calls[0].files[0].languages, languages);
   assert.strictEqual(calls[0].files[0].movieId, 534);
 
-  // jiný film → nic se nevynutí
+  // different movie: do not force anything
   calls.length = 0;
   await dl.forceImport({ ...d, arrId: 1 }, { downloadId: 'HASH' });
   assert.strictEqual(calls.length, 0);

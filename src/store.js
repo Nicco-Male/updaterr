@@ -1,4 +1,4 @@
-// Jednoduché perzistentní úložiště v JSON (atomický zápis, debounce).
+// Simple persistent JSON storage (atomic writes, debounce).
 const fs = require('node:fs');
 const path = require('node:path');
 const crypto = require('node:crypto');
@@ -7,91 +7,92 @@ const { t } = require('./i18n');
 const env = process.env;
 
 const DEFAULT_SETTINGS = {
-  // Jazyky (ISO 639-1, viz languages.js): hledaný dabing a druhý jazyk (obvykle originál). Bez primárního
-  // jazyka se knihovna neprochází – nastavuje se v UI, nebo výchozí hodnotou PRIMARY_LANGUAGE / SECOND_LANGUAGE.
+  // Languages (ISO 639-1, see languages.js): desired dubbing and secondary language (usually the original). Without a primary
+  // language the library is not scanned. Configure it in the UI or with PRIMARY_LANGUAGE / SECOND_LANGUAGE defaults.
   language: env.PRIMARY_LANGUAGE || '',
   secondLanguage: env.SECOND_LANGUAGE || 'en',
-  // Další dabingové jazyky (kódy oddělené čárkou, např. "es,de") – doplňují se jen přidáním zvukové stopy
+  defaultWantedLanguages: 'both',
+  // Additional dubbing languages (comma-separated codes, e.g. "es,de") are supplied only by adding audio tracks.
   extraLanguages: env.EXTRA_LANGUAGES || '',
-  uiLanguage: env.UI_LANGUAGE || 'auto', // auto = podle primárního jazyka, když pro něj je překlad, jinak angličtina
-  scannerEnabled: true,       // automaticky procházet knihovnu       // automaticky procházet knihovnu
+  uiLanguage: env.UI_LANGUAGE || 'auto', // auto = follow the primary language if a translation exists; otherwise English
+  scannerEnabled: true,       // automatically scan the library
   scanRadarr: true,
   scanSonarr: true,
-  searchIntervalSec: 90,      // pauza mezi dvěma hledáními (šetří indexery)
+  searchIntervalSec: 90,      // pause between two searches (protects indexers from excessive requests)
   maxSearchesPerDay: 300,
-  recheckDays: 14,            // jak často znovu zkoušet položku, která ještě nemá cíl
+  recheckDays: 14,            // how often to retry an item that has not reached its goal
   librarySyncMin: 60,
-  qualityUpgrades: true,      // navrhovat i čistě kvalitativní upgrade (stejný jazyk, lepší kvalita)
-  allowLowerQualityForLanguage: true, // např. CZ 720p místo EN 1080p? (s varováním)
+  qualityUpgrades: true,      // also suggest quality-only upgrades (same language, better quality)
+  allowLowerQualityForLanguage: true, // e.g. CZ 720p instead of EN 1080p (with warning)
   minResolution: 720,
   maxResolution: 1080,
   minSeeders: 3,
   maxMovieSizeGB: 30,
   maxEpisodeSizeGB: 5,
   candidatesPerProposal: 5,
-  multiSeasonPacks: true,     // seriály: nabízet i balíky více sérií ("S01-S04") – stahují se přes Sonarr override
-  episodeSets: true,          // seriály: když balík není, nabídnout sadu jednotlivých epizod
-  maxEpisodeSetParts: 30,     // max. počet torrentů v jedné sadě epizod
-  localIndexers: '',          // části názvů místních trackerů – release "MULTI" odsud je nejspíš i v primárním jazyce
-  autoGrab: 'off',            // off | target (jen cíl: oba jazyky) | any (jakýkoli jistý upgrade)
+  multiSeasonPacks: true,     // TV series: also offer multi-season packs ("S01-S04"), downloaded via Sonarr override
+  episodeSets: true,          // TV series: if no pack exists, offer a set of individual episodes
+  maxEpisodeSetParts: 30,     // maximum number of torrents in one episode set
+  localIndexers: '',          // parts of local tracker names; a "MULTI" release from these is likely to include the primary language
+  autoGrab: 'off',            // off | target (wanted-language goal) | any (any confident upgrade)
   autoMinSeeders: 10,
-  stallHours: 3,              // bez pokroku tak dlouho → zablokovat a zkusit dalšího kandidáta
+  stallHours: 3,              // no progress this long: block and try another candidate
   retryOnStall: true,
   maxRetries: 3,
-  // Zaseknuté torrenty v qBittorrentu (všechny, nejen Updaterr) zastavit, ať uvolní frontu (stalled.js)
+  // Stop stalled torrents in qBittorrent (all torrents, not just Updaterr) to free the queue (stalled.js)
   qbitStopStalled: false,
-  qbitStallMin: 30,           // bez spojení tak dlouho → zastavit
-  qbitStallRetryMin: 120,     // zastavené po takové době znovu spustit a zkusit, jestli už jdou stáhnout
-  forceImport: true,          // Radarr/Sonarr odmítne import "není upgrade" → importovat ručně
-  qbitRemoveImported: true,   // po importu smazat torrent z qBittorrentu i se soubory (cleanup.js) – vypnout = seedovat
-  // Seedování (seeding.js): platí pro torrenty po importu i pro donory při slučování stop
-  qbitKeepTorrents: false,    // nikdy nemazat torrenty ani jejich soubory – ani po chybě nebo zrušení (má přednost)
-  seedRespectIndexer: false,  // dostažený torrent smazat až po splnění požadavků indexeru na seedování (Radarr/Sonarr ← Prowlarr)
+  qbitStallMin: 30,           // no connection for this long: stop
+  qbitStallRetryMin: 120,     // restart stopped torrents after this time and see if they can download
+  forceImport: true,          // if Radarr/Sonarr rejects an import as "not an upgrade", use manual import
+  qbitRemoveImported: true,   // after import, remove the torrent and files from qBittorrent (cleanup.js); disable to keep seeding
+  // Seeding (seeding.js): applies both after importing torrents and to donors when merging tracks
+  qbitKeepTorrents: false,    // never delete torrents or their files, even after errors or cancellation (takes precedence)
+  seedRespectIndexer: false,  // delete completed torrents only after meeting indexer seeding requirements (Radarr/Sonarr from Prowlarr)
   notifyProposals: true,
   notifyDownloads: true,
-  notifyUpdates: true,        // nová verze Updaterru i do Telegramu/ntfy (ve zvonku ve webu je vždy)
-  // Kontrola nové verze (updates.js): jediný dotaz na vydání projektu na GitHubu, bez údajů o instalaci
+  notifyUpdates: true,        // notify Telegram/ntfy of a new Updaterr release (always shown in the web notification bell)
+  // Check for a new release (updates.js): one request to the GitHub project releases, with no installation details
   updateCheck: !/^(0|false|no|off)$/i.test(env.UPDATE_CHECK || ''),
-  // Slučování stop: stáhnout jen chybějící jazyk a přidat ho do stávajícího souboru
+  // Merge tracks: download only the missing language and add it to the existing file
   mergeEnabled: true,
-  mergeOnly: false,           // jen přidávat zvuk: nikdy nenabízet výměnu celého souboru (kvalitu videa řídí Radarr/Sonarr)
-  mergePrimaryDefault: true,  // přidaná stopa v primárním jazyce jako výchozí
-  mergeCredit: true,          // do názvu přidané stopy připsat „(By: Updaterr)“
-  mergeMaxDonorGB: 20,        // max. velikost "donoru" u filmu (u seriálů platí max. na epizodu)
-  mergeSaveData: false,       // šetřit data: u přidání zvuku vyhrává nejmenší vhodný donor
-  mergeMaxOffsetSec: 30,      // jak velký posun stop ještě hledat
-  mergeDeleteDonor: true,     // po sloučení donor smazat z qBittorrentu
-  keepBackupDays: 7,          // záloha původního souboru (hardlink) – kolik dní po dokončení ponechat (backups.js)
-  maxBackupGB: 0,             // max. místo, které zálohy smějí zabírat (0 = bez limitu) – pak se mažou nejstarší
-  backupDeleteVerified: false, // zálohu smazat hned po ověřeném sloučení / opravě; při odchylce zůstane a přijde notifikace
-  // Složka pro donory a zálohy – musí ji vidět qBittorrent i Radarr/Sonarr pod stejnou cestou
+  mergeOnly: false,           // audio additions only: never suggest whole-file replacement (Radarr/Sonarr manage video quality)
+  mergePrimaryDefault: true,  // make the added primary-language track the default
+  mergeCredit: true,          // append "(By: Updaterr)" to the added track name
+  mergeMaxDonorGB: 20,        // maximum movie donor size (per episode for TV series)
+  mergeSaveData: false,       // save data: prefer the smallest suitable donor when adding audio
+  mergeMaxOffsetSec: 30,      // maximum track offset to search for
+  mergeDeleteDonor: true,     // remove the donor from qBittorrent after merging
+  keepBackupDays: 7,          // original-file backup (hardlink): number of days to retain after completion (backups.js)
+  maxBackupGB: 0,             // maximum backup storage (0 means unlimited); oldest backups are deleted first
+  backupDeleteVerified: false, // delete backup immediately after verified merge/repair; retain and notify if a mismatch is found
+  // Donor and backup directory: qBittorrent and Radarr/Sonarr must see it at the same path
   stagingDir: env.STAGING_DIR || '',
-  // Volitelně samostatný staging pro filmy (radarr) a seriály (sonarr): každý na stejném
-  // filesystému jako svá média, aby zálohy šly hardlinkem a import byl okamžitý rename
+  // Optionally use distinct staging directories for movies (Radarr) and series (Sonarr), each on the same
+  // filesystem as its media so that backups can be hardlinked and imports are instant renames.
   stagingDirRadarr: env.STAGING_DIR_RADARR || '',
   stagingDirSonarr: env.STAGING_DIR_SONARR || '',
   qbitCategory: 'updaterr',
-  // Hlídané položky (nastavují se u filmu/seriálu): kontrola častěji + automatický upgrade
+  // Watched items (set per movie or series): more frequent checks and automatic upgrades
   watchIntervalDays: 2,
-  autoWatchNew: 'off',        // off | auto | ask – nově přidané filmy a seriály začnou hlídat samy (watch.js)
-  // První stažení nově přidaných (firstgrab.js): release vybere Updaterr, ne Radarr/Sonarr
+  autoWatchNew: 'off',        // off | auto | ask: watch newly added movies and series automatically (watch.js)
+  // First download of newly added items (firstgrab.js): Updaterr chooses the release instead of Radarr/Sonarr
   firstGrab: false,
   firstGrabMovies: true,
   firstGrabSeries: true,
-  firstGrabCancelArr: true,   // co mezitím stáhl sám Radarr/Sonarr (a je to jiný release), zrušit
-  firstGrabFallback: true,    // nic vhodného / všechny pokusy selhaly → spustit hledání v Radarru/Sonarru
-  // Ověřit jazyk poslechem (whisper.cpp) – odhalí chybně označené stopy, např. českou stopu jako "eng"
+  firstGrabCancelArr: true,   // cancel any different release downloaded by Radarr/Sonarr in the meantime
+  firstGrabFallback: true,    // if no suitable release or every attempt fails, start a search in Radarr/Sonarr
+  // Verify language by listening (whisper.cpp) to detect mislabeled tracks, e.g. Czech marked as "eng"
   verifySpeech: true,
-  useGpu: true,               // Whisper na grafické kartě (Vulkan), když je připojená – jinak procesor (gpu.js)
-  speechModel: 'base',        // base | small – small je přesnější (líp rozezná CZ × SK), na procesoru ~3× pomalejší
-  // Synchronizace dabingu u souborů s oběma jazyky (dubsync.js)
-  syncCheckEnabled: true,     // postupně měřit na pozadí
-  syncCheckPauseSec: 60,      // pauza mezi dvěma soubory (min. 3× délka měření)
-  syncWarnMs: 80,             // od jakého posunu upozornit a nabídnout opravu
+  useGpu: true,               // Whisper on GPU (Vulkan) if present, otherwise CPU (gpu.js)
+  speechModel: 'base',        // base | small: small is more accurate (better at distinguishing Czech and Slovak), about 3x slower on CPU
+  // Dub synchronization for files with both languages (dubsync.js)
+  syncCheckEnabled: true,     // measure gradually in the background
+  syncCheckPauseSec: 60,      // pause between two files (at least 3x measurement duration)
+  syncWarnMs: 80,             // offset threshold for warning and suggesting repair
 };
 
-// Meze nastavení (stejné jako ve webu) – 0 tam, kde znamená nesmysl: stallHours 0 = každé stahování je hned
-// "mrtvé", qbitStallMin 0 = zastavit všechno, co zrovna nemá spojení, searchIntervalSec 0 = zahltit indexery
+// Settings bounds (same as the web UI): zero is invalid where nonsensical, e.g. stallHours 0 immediately
+// marks every download dead; qbitStallMin 0 stops everything temporarily disconnected; searchIntervalSec 0 overloads indexers.
 const SETTING_LIMITS = {
   searchIntervalSec: [10], maxSearchesPerDay: [1], recheckDays: [1], watchIntervalDays: [1], librarySyncMin: [5],
   maxMovieSizeGB: [1], maxEpisodeSizeGB: [0.5], candidatesPerProposal: [1, 20], maxEpisodeSetParts: [2],
@@ -99,14 +100,14 @@ const SETTING_LIMITS = {
   mergeMaxDonorGB: [1], mergeMaxOffsetSec: [1, 600], syncCheckPauseSec: [10], syncWarnMs: [20],
   minResolution: [240, 4320], maxResolution: [240, 4320],
 };
-const SETTING_CHOICES = { autoGrab: ['off', 'target', 'any'], autoWatchNew: ['off', 'auto', 'ask'], speechModel: ['base', 'small'] };
-// Texty, které smějí být prázdné (jazyk ještě nevybraný, žádné místní trackery, staging nenastavený)
+const SETTING_CHOICES = { defaultWantedLanguages: ['both', 'primary'], autoGrab: ['off', 'target', 'any'], autoWatchNew: ['off', 'auto', 'ask'], speechModel: ['base', 'small'] };
+// Text fields allowed to be empty (language not yet selected, no local trackers, staging not set)
 const EMPTY_OK = new Set(['language', 'secondLanguage', 'extraLanguages', 'localIndexers', 'stagingDir', 'stagingDirRadarr', 'stagingDirSonarr']);
 
 /**
- * Kontrola změn nastavení z webu: { values, errors }. Neznámé klíče se ignorují; když je něco špatně,
- * neuloží se nic (errors = seznam "klíč: důvod"). `choices` doplní povolené hodnoty dalších textů
- * (jazyk rozhraní – seznam překladů zná server).
+ * Validate settings changes from the web UI: { values, errors }. Ignore unknown keys. On any error,
+ * save nothing (errors is a list of "key: reason"). choices supplies allowed values for other text settings
+ * (UI language: the server knows available translations).
  */
 function validateSettings(body, current, choices = {}) {
   const values = {};
@@ -143,20 +144,20 @@ const EMPTY_STATE = () => ({
   items: {},
   proposals: {},
   downloads: {},
-  merges: {},                 // slučování stop (merge.js)
-  syncFixes: {},              // opravy synchronizace dabingu (dubsync.js)
-  gpuCheck: null,             // poslední ověření grafické karty (gpu.js)
-  qbitStalls: {},             // { [hash]: { name, since?, stoppedAt?, tries } } – zaseknuté torrenty (stalled.js)
-  watchSeries: {},            // { [seriesId]: { auto } } – hlídané seriály
-  firstGrab: { known: {}, primed: {}, queue: [] }, // první stažení nově přidaných (firstgrab.js)
-  wantLangs: {},              // { "sonarr:<seriesId>" | "radarr:<movieId>": ['pri'] } – hledat jen tyto jazyky (sloty pri/sec)
-  wantCodec: {},              // { "sonarr:<seriesId>" | "radarr:<movieId>": 'hevc' | 'av1' } – hledat novější formát videa
+  merges: {},                 // audio track merges (merge.js)
+  syncFixes: {},              // dub synchronization repairs (dubsync.js)
+  gpuCheck: null,             // last GPU check (gpu.js)
+  qbitStalls: {},             // { [hash]: { name, since?, stoppedAt?, tries } } - stalled torrents (stalled.js)
+  watchSeries: {},            // { [seriesId]: { auto } } - watched series
+  firstGrab: { known: {}, primed: {}, queue: [] }, // first downloads of newly added items (firstgrab.js)
+  wantLangs: {},              // { "sonarr:<seriesId>" | "radarr:<movieId>": ["pri"] } - explicit wanted-language slots (pri/sec)
+  wantCodec: {},              // { "sonarr:<seriesId>" | "radarr:<movieId>": "hevc" | "av1" } - wanted newer video format
   ignoredGuids: {},
-  seedHolds: {},              // { [hash]: { label, title, ratio, minutes, dir, since } } – torrenty čekající na doseedování (seeding.js)
-  badDonors: {},              // { [id]: { itemKey, title, hashes, guids, reason, jobs } } – donory, se kterými sloučení neprošlo (merge.js)
-  groupSnooze: {},            // { "sonarr:<id>:multi": ISO datum } – odmítnuté balíky více sérií
+  seedHolds: {},              // { [hash]: { label, title, ratio, minutes, dir, since } } - torrents awaiting completion of seeding (seeding.js)
+  badDonors: {},              // { [id]: { itemKey, title, hashes, guids, reason, jobs } } - donors whose merge failed (merge.js)
+  groupSnooze: {},            // { "sonarr:<id>:multi": ISO date } - rejected multi-season packs
   searchCounter: { day: '', count: 0 },
-  notifications: [],          // notifikační centrum ve webu (inbox.js)
+  notifications: [],          // web notification centre (inbox.js)
   log: [],
 });
 
@@ -175,13 +176,13 @@ class Store {
       migrate(loaded);
       this.state = { ...EMPTY_STATE(), ...loaded };
       this.state.settings = { ...DEFAULT_SETTINGS, ...(loaded.settings || {}) };
-      // Nastavená proměnná prostředí (STAGING_DIR*) má přednost před uloženou hodnotou
+      // Set environment variables (STAGING_DIR*) take precedence over stored values
       for (const [k, name] of Object.entries(ENV_ONLY)) if (env[name]) this.state.settings[k] = env[name];
     }
     if (note) this.log('error', note);
   }
 
-  // state.json, a když je poškozený (zápis přerušený výpadkem proudu), předchozí verze ze state.json.bak
+  // Load state.json or, if corrupted (a write interrupted by power loss), the previous state.json.bak
   load() {
     let note = null;
     if (fs.existsSync(this.file)) {
@@ -216,12 +217,12 @@ class Store {
     this.timer.unref?.();
   }
 
-  // Asynchronní zápis: event loop nesmí nikdy čekat na disk. Média leží na sdíleném HDD poolu,
-  // kde extrakce zvuku (ffmpeg/whisper) umí I/O na dlouhé minuty zamrazit – zamrzlý writeFileSync
-  // tehdy zablokoval celý server včetně /api/health a liveness probe kontejner zabila. Zápis běží
-  // souběžně s obsluhou požadavků; změna stavu uprostřed zápisu se zapíše hned znovu (dirty).
-  // Dočasný soubor s fsync (po výpadku proudu nezůstane prázdný soubor); předchozí verze zůstává
-  // jako state.json.bak – kdyby se nová přesto nedala přečíst, načte se ta.
+  // Asynchronous writes: the event loop must never wait for disk I/O. Media is on a shared HDD pool,
+  // where audio extraction (ffmpeg/Whisper) can freeze I/O for several minutes. A blocked writeFileSync
+  // would then freeze the entire server including /api/health, leading the liveness probe to kill the container.
+  // Writes run concurrently with request handling; state changes during a write trigger another write (dirty).
+  // A temporary file is flushed with fsync (avoid an empty file after power loss); the previous version remains
+  // as state.json.bak and is loaded if the new version is still unreadable.
   async write() {
     if (this.writing) { this.dirty = true; return; }
     this.writing = true;
@@ -241,15 +242,15 @@ class Store {
         try {
           const dh = await fs.promises.open(this.dir, 'r');
           try { await dh.sync(); } finally { await dh.close(); }
-        } catch { /* některé souborové systémy fsync složky neumí */ }
+        } catch { /* some filesystems cannot fsync directories */ }
       } while (this.dirty);
     } finally {
       this.writing = false;
     }
   }
 
-  // Synchronní zápis jen při ukončení procesu (SIGINT/SIGTERM) – tehdy nevadí na disk čekat.
-  // Stejně jako write(): fsync a předchozí verze jako state.json.bak
+  // Synchronous writes only when the process exits (SIGINT/SIGTERM), when waiting for disk is acceptable.
+  // As in write(): fsync and preserve the previous version as state.json.bak
   flush() {
     clearTimeout(this.timer);
     this.timer = null;
@@ -266,11 +267,11 @@ class Store {
     try {
       const dfd = fs.openSync(this.dir, 'r');
       try { fs.fsyncSync(dfd); } finally { fs.closeSync(dfd); }
-    } catch { /* některé souborové systémy fsync složky neumí */ }
+    } catch { /* some filesystems cannot fsync directories */ }
   }
 
-  // Úklid (každých 6 h a při startu): vyřízené návrhy a staré záznamy po 60 dnech pryč, vyřízené návrhy
-  // zmenšit na vybraného kandidáta, zablokované releasy zapomenout po 90 dnech
+  // Cleanup (every 6 h and at startup): remove resolved proposals and old logs after 60 days, reduce resolved proposals
+  // to the chosen candidate, and forget blocked releases after 90 days.
   prune(now = Date.now()) {
     const s = this.state;
     const cutoff = now - 60 * 86400e3;
@@ -280,7 +281,7 @@ class Store {
     for (const [id, p] of Object.entries(s.proposals)) {
       if (p.status === 'pending') continue;
       if (Date.parse(p.updatedAt) < cutoff) { delete s.proposals[id]; n++; continue; }
-      // Probíhající stahování může návrh znovu otevřít (selhání) – kandidáti musí zůstat
+      // An active download can reopen the proposal after failure, so candidates must be retained
       if (p.status === 'grabbed' && activeJobs.has(p.downloadId)) continue;
       if (compactProposal(p)) n++;
     }
@@ -291,7 +292,7 @@ class Store {
     const guidCutoff = now - 90 * 86400e3;
     for (const [guid, at] of Object.entries(s.ignoredGuids)) {
       const ts = typeof at === 'number' ? at : Date.parse(at);
-      if (!Number.isFinite(ts)) s.ignoredGuids[guid] = now; // neznámé datum – počítat od teď
+      if (!Number.isFinite(ts)) s.ignoredGuids[guid] = now; // unknown date: count from now
       else if (ts < guidCutoff) { delete s.ignoredGuids[guid]; n++; }
     }
     this.save();
@@ -304,10 +305,10 @@ class Store {
     if (this.state.log.length > 1000) this.state.log.splice(0, this.state.log.length - 1000);
     console.log(`[${entry.t}] ${level.toUpperCase()} ${msg}`);
     this.save();
-    if (this.onLog) try { this.onLog(entry); } catch { /* notifikace nesmí shodit logování */ }
+    if (this.onLog) try { this.onLog(entry); } catch { /* notification failures must not break logging */ }
   }
 
-  // Denní limit hledání
+  // Daily search limit
   canSearchToday() {
     const day = new Date().toISOString().slice(0, 10);
     if (this.state.searchCounter.day !== day) this.state.searchCounter = { day, count: 0 };
@@ -320,8 +321,8 @@ class Store {
   }
 }
 
-// Stav z verze, která uměla jen CZ + EN: jazyk 'cz' → 'cs', příznaky cz/en → pri/sec (primární/druhý jazyk),
-// hledané jazyky ['cz'] → ['pri'], nastavení czIndexers / mergeCzDefault → localIndexers / mergePrimaryDefault.
+// State from versions supporting only CZ + EN: language 'cz' to 'cs', flags cz/en to pri/sec (primary/secondary language),
+// wanted languages ['cz'] to ['pri'], settings czIndexers / mergeCzDefault to localIndexers / mergePrimaryDefault.
 function migrate(st) {
   const s = st.settings || {};
   if (!('czIndexers' in s) && !('mergeCzDefault' in s)) return;
@@ -336,7 +337,7 @@ function migrate(st) {
     if ('en' in c) { c.sec = c.en; delete c.en; }
     if ('subsCz' in c) { c.subsPri = c.subsCz; delete c.subsCz; }
     if (c.mergeLang) c.mergeLang = code(c.mergeLang);
-    if (c.donor?.mergeLang) c.donor.mergeLang = code(c.donor.mergeLang); // verze k dabingu (cutmatch)
+    if (c.donor?.mergeLang) c.donor.mergeLang = code(c.donor.mergeLang); // alternate version for dubbing (cutmatch)
     for (const x of c.parts || []) flags(x);
   };
   for (const it of Object.values(st.items || {})) {
@@ -353,8 +354,8 @@ function migrate(st) {
   for (const [k, w] of Object.entries(st.wantLangs || {})) st.wantLangs[k] = w.map((l) => (l === 'cz' ? 'pri' : l === 'en' ? 'sec' : l));
 }
 
-// Vyřízený návrh: nechat jen vybraného kandidáta (u stažených ten stažený, jinak nejlepší) a bez odkazů
-// a dat pro Radarr/Sonarr – v state.json by jinak zbytečně zabíraly místo (a odkazy obsahují API klíč)
+// Resolved proposal: keep only the selected candidate (downloaded candidate if applicable, otherwise the best) without URLs
+// or Radarr/Sonarr data; these otherwise consume unnecessary space in state.json and URLs contain API keys.
 function compactProposal(p) {
   if (p.compact) return false;
   const list = p.candidates || [];
@@ -372,13 +373,13 @@ function compactProposal(p) {
 
 const newId = () => crypto.randomBytes(5).toString('hex');
 
-// Staging pro danou aplikaci ('radarr' | 'sonarr'): vlastní adresář, jinak společný stagingDir
+// Staging for the given app ('radarr' | 'sonarr'): its own directory, otherwise shared stagingDir
 function stagingFor(settings, app) {
   const own = app === 'sonarr' ? settings.stagingDirSonarr : app === 'radarr' ? settings.stagingDirRadarr : '';
   return own || settings.stagingDir;
 }
 
-// Je nastavený nějaký staging (společný nebo pro některou aplikaci)?
+// Is a staging directory configured (shared or for either app)?
 function anyStaging(settings) {
   return Boolean(settings.stagingDir || settings.stagingDirRadarr || settings.stagingDirSonarr);
 }

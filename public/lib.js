@@ -1,12 +1,12 @@
 'use strict';
 /* ==========================================================================
-   Pomocné funkce bez DOM – používá je app.js a dají se otestovat v Node (test/web.test.js)
+   DOM-free helper functions – used by app.js and testable in Node (test/web.test.js)
    ========================================================================== */
 
-// Bez diakritiky a malými písmeny: "Pelíšky" najde i "pelisky"
+// Remove diacritics and convert to lowercase: "Pelíšky" also matches "pelisky"
 const fold = (s) => String(s ?? '').normalize('NFD').replace(/\p{Diacritic}/gu, '').toLowerCase();
 
-// Řazení: texty podle jazyka rozhraní (česky ch za h, Č za C…), čísla a data podle hodnoty
+// Sort text according to UI locale (Czech ch after h, Č after C…), numbers and dates by value
 const uiLocale = () => globalThis.I18N?.locale || undefined;
 const textCompare = (a, b, locale = uiLocale()) => String(a).localeCompare(String(b), locale, { sensitivity: 'base', numeric: true });
 function compareValues(x, y, locale = uiLocale()) {
@@ -14,10 +14,10 @@ function compareValues(x, y, locale = uiLocale()) {
   return x > y ? 1 : x < y ? -1 : 0;
 }
 
-// Zkopírovat text: Clipboard API funguje jen na https/localhost – po http se použije skrytá textarea
+// Copy text: Clipboard API only works on https/localhost – use a hidden textarea on http
 async function copyText(text, { nav = globalThis.navigator, doc = globalThis.document } = {}) {
   if (nav?.clipboard?.writeText && globalThis.isSecureContext !== false) {
-    try { await nav.clipboard.writeText(text); return true; } catch { /* zkusit náhradní cestu */ }
+    try { await nav.clipboard.writeText(text); return true; } catch { /* try the fallback */ }
   }
   if (!doc?.body) return false;
   const ta = doc.createElement('textarea');
@@ -37,9 +37,9 @@ async function copyText(text, { nav = globalThis.navigator, doc = globalThis.doc
   }
 }
 
-// Poznámky k vydání (Markdown z GitHubu) → bezpečné HTML. Umí jen to, co poznámky používají: nadpisy,
-// odrážky ve dvou úrovních, tučné písmo a kurzívu, `kód` a odkazy na http(s). Vstup se nejdřív celý escapuje,
-// takže cokoli jiného (včetně HTML v poznámkách) zůstane obyčejným textem.
+// Release notes (Markdown from GitHub) → safe HTML. Only supports what the notes use: headings,
+// two levels of bullets, bold and italic text, `code` and http(s) links. Escape the entire input first,
+// so anything else (including HTML in the notes) stays plain text.
 function mdLite(src) {
   const escHtml = (s) => String(s).replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]);
   const inline = (s) => escHtml(s)
@@ -65,7 +65,7 @@ function mdLite(src) {
       out.push(inline(b[2].trim()));
       continue;
     }
-    if (depth && /^\s/.test(raw)) { out.push(` ${inline(line)}`); continue; } // pokračování odrážky
+    if (depth && /^\s/.test(raw)) { out.push(` ${inline(line)}`); continue; } // bullet continuation
     lists(0);
     para.push(inline(line));
   }

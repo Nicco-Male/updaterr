@@ -1,7 +1,7 @@
 'use strict';
-/* Překlady UI. Načte jazyk textů (podle serveru) a slovník dřív, než se spustí app.js – texty v app.js tak
-   můžou volat t() už při načtení. Slovníky: locales/<jazyk>.json, ploché klíče; chybějící klíč se vezme
-   z angličtiny. Plurál: hodnota je objekt { one, few, many, other } a do parametrů patří { count }. */
+/* UI translations. Load the text language (from the server) and dictionary before app.js starts, so app.js
+   can call t() when loading. Dictionaries: locales/<language>.json, flat keys; missing keys fall back
+   to English. Plurals: value is an object { one, few, many, other }, with { count } in the parameters. */
 const I18N = { locale: 'en', dict: {}, en: {}, boot: null };
 
 function t(key, params = {}) {
@@ -14,7 +14,7 @@ function t(key, params = {}) {
   return String(s).replace(/\{(\w+)\}/g, (m, k) => (params[k] !== undefined && params[k] !== null ? params[k] : m));
 }
 
-// Název jazyka v jazyce UI ("de" → "němčina" / "German")
+// Language name in the UI language ("de" → "němčina" / "German")
 function langName(code) {
   try { return new Intl.DisplayNames([I18N.locale], { type: 'language' }).of(code) || code; } catch { return code; }
 }
@@ -26,13 +26,13 @@ function langName(code) {
       I18N.boot = await res.json();
       I18N.locale = I18N.boot.locale || 'en';
     }
-  } catch { /* server nedostupný – app.js to ukáže */ }
+  } catch { /* server unavailable – app.js will show this */ }
   const get = (l) => fetch(`locales/${l}.json`).then((r) => (r.ok ? r.json() : {})).catch(() => ({}));
   const [en, dict] = await Promise.all([get('en'), I18N.locale === 'en' ? null : get(I18N.locale)]);
   I18N.en = en;
   I18N.dict = dict || en;
   document.documentElement.lang = I18N.locale;
-  // app.js a po něm notifications.js (používá jeho funkce a stav); async=false drží pořadí spuštění
+  // app.js followed by notifications.js (uses its functions and state); async=false preserves execution order
   for (const src of ['app.js', 'notifications.js']) {
     const s = document.createElement('script');
     s.src = src;

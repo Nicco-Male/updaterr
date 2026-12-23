@@ -1,8 +1,8 @@
-// Formát (kodek) videa – stávajícího souboru (MediaInfo z Radarru/Sonarru) i releasu (z názvu).
+// Video format (codec) of the existing file (MediaInfo from Radarr/Sonarr) and release (from its name).
 //
-// Úrovně (od nejstaršího): 0 = starší / neznámý (XviD, DivX, MPEG-2, VC-1), 1 = H.264, 2 = H.265 / VP9, 3 = AV1.
-// Novější kodek = stejná kvalita obrazu při menší velikosti, ne automaticky lepší obraz.
-// Kontejner (MKV, MP4) se neřeší – je to jen "obal", na kvalitu nemá vliv.
+// Tiers (oldest first): 0 = older / unknown (XviD, DivX, MPEG-2, VC-1), 1 = H.264, 2 = H.265 / VP9, 3 = AV1.
+// Newer codec = same picture quality at smaller size, not automatically a better picture.
+// Ignore container format (MKV, MP4) – just a wrapper, it has no effect on quality.
 const I18N = require('./i18n');
 
 const NAMES = { 1: 'H.264', 2: 'H.265', 3: 'AV1' };
@@ -17,14 +17,14 @@ function rankOfCodec(name) {
   return 0;
 }
 
-// Popisek pro UI: "H.265", u VP9 a starších kodeků jejich vlastní název ("XviD")
+// UI label: "H.265"; VP9 and older codecs use their own name ("XviD").
 function nameOf(rank, raw) {
   if (rank === 2 && /vp9/i.test(raw || '')) return 'VP9';
   if (rank === 0) return raw ? String(raw) : I18N.t('codec.older');
   return NAMES[rank] ?? '?';
 }
 
-// Z názvu releasu: "x265", "H.265", "HEVC", "AV1", "x264", "H264", "AVC"… Bez zmínky null (neznámý).
+// From release name: "x265", "H.265", "HEVC", "AV1", "x264", "H264", "AVC"… If not mentioned, null (unknown).
 function codecOfTitle(title) {
   const t = String(title || '');
   if (/(?:^|[^a-z0-9])av1(?![a-z0-9])/i.test(t)) return 3;
@@ -34,7 +34,7 @@ function codecOfTitle(title) {
   return null;
 }
 
-// Hledaný formát položky: null = neřešit (výchozí), 'hevc' = aspoň H.265 (i AV1), 'av1' = jen AV1
+// Wanted item format: null = ignore (default), 'hevc' = at least H.265 (including AV1), 'av1' = AV1 only.
 const WANT_CODECS = { hevc: 2, av1: 3 };
 const normWantCodec = (v) => (Object.hasOwn(WANT_CODECS, v) ? v : null);
 const wantRank = (want) => WANT_CODECS[want] ?? null;

@@ -1,5 +1,5 @@
-// Načtení knihovny z Radarru/Sonarru a výpočet aktuálního stavu (jazyk + kvalita) každé položky.
-// Položka = film (radarr:<movieId>) nebo série seriálu (sonarr:<seriesId>:<season>).
+// Load the library from Radarr/Sonarr and calculate each item's current state (language + quality).
+// Item = movie (radarr:<movieId>) or TV season (sonarr:<seriesId>:<season>).
 const L = require('./lang');
 const LANGS = require('./languages');
 const C = require('./codec');
@@ -12,12 +12,12 @@ function posterOf(images) {
   return p?.remoteUrl || null;
 }
 
-// Aktuální stav jednoho souboru
+// Current state of one file.
 function fileState(file, origLang) {
   let audio = L.audioFromMediaInfo(file?.mediaInfo?.audioLanguages);
   let source = 'mediainfo';
   if (!audio.known) {
-    // MediaInfo nic neříká ("und") → aspoň to, co si Radarr/Sonarr vyparsoval z názvu
+    // MediaInfo gives no information ("und") → at least use what Radarr/Sonarr parsed from the name.
     const names = (file?.languages || []).map((l) => l.name);
     const codes = names.map((n) => LANGS.fromArrName(n));
     audio = { pri: codes.includes(L.primary()), sec: codes.includes(L.secondary()), known: false, raw: names.join('/').toLowerCase() };
@@ -27,20 +27,20 @@ function fileState(file, origLang) {
     tier: L.tierOf(audio, origLang),
     audio: audio.raw || '?',
     audioSource: source,
-    // Další dabingové jazyky, které soubor nemá – jen když jazyky stop známe ze souboru (z názvu se nehádá)
+    // Additional dubbing languages missing from the file – only when track languages are known from the file (not guessed from its name).
     extraMissing: source === 'mediainfo' ? L.extra().filter((c) => !audio.langs.includes(c)) : [],
-    // Jazyky zvukových stop (kódy) – jen když je známe ze souboru; k nim jde hledat alternativní stopu
+    // Audio track languages (codes) – only when known from the file; these can be used to find alternative tracks.
     langs: source === 'mediainfo' ? [...audio.langs] : [],
     quality: file?.quality?.quality?.name || '?',
     qrank: L.qualityRank(file?.quality),
     res: L.resolutionOf(file?.quality),
-    vcodec: C.rankOfCodec(file?.mediaInfo?.videoCodec), // null = MediaInfo kodek neuvádí
+    vcodec: C.rankOfCodec(file?.mediaInfo?.videoCodec), // null = MediaInfo does not specify the codec
     vcodecName: file?.mediaInfo?.videoCodec ? C.nameOf(C.rankOfCodec(file.mediaInfo.videoCodec), file.mediaInfo.videoCodec) : '?',
     size: file?.size || 0,
   };
 }
 
-// Délka z MediaInfo ("H:MM:SS", "MM:SS", případně s desetinami sekund) → sekundy, null = neznámá
+// Duration from MediaInfo ("H:MM:SS", "MM:SS", optionally fractional seconds) → seconds, null = unknown.
 function parseRunTime(v) {
   const m = String(v ?? '').trim().match(/^(?:(\d+):)?(\d{1,2}):(\d{2})(?:[.,]\d+)?$/);
   if (!m) return null;
@@ -48,8 +48,8 @@ function parseRunTime(v) {
   return sec > 0 ? sec : null;
 }
 
-// Soubor filmu výrazně kratší než film (useknutý/poškozený, ne jiná verze) → { fileMin, runtimeMin }, jinak null.
-// Jen Radarr; když délku filmu nebo souboru neznáme, nic neříkáme.
+// Movie file significantly shorter than the movie (truncated/damaged, not a different cut) → { fileMin, runtimeMin }, otherwise null.
+// Radarr only; if the movie or file duration is unknown, make no determination.
 const TRUNCATED_RATIO = 0.6;
 function truncationOf(movie) {
   const runtimeMin = Number(movie?.runtime) || 0;
@@ -58,13 +58,13 @@ function truncationOf(movie) {
   return { fileMin: Math.round(sec / 60), runtimeMin };
 }
 
-// Nejstarší známý kodek (u série nejhorší epizoda), null = žádný soubor ho neuvádí
+// Oldest known codec (worst episode for a season), null = no file specifies it.
 function minCodec(states) {
   const known = states.map((x) => x.vcodec).filter((v) => v != null);
   return known.length ? Math.min(...known) : null;
 }
 
-// Souhrnný stav série = nejhorší epizoda
+// Aggregate season state = worst episode.
 function seasonState(files, origLang) {
   const states = files.map((f) => fileState(f, origLang));
   const tierCounts = [0, 0, 0, 0];
@@ -73,7 +73,7 @@ function seasonState(files, origLang) {
     tier: Math.min(...states.map((x) => x.tier)),
     audio: [...new Set(states.map((x) => x.audio))].join(' | '),
     audioSource: states.some((x) => x.audioSource === 'nazev') ? 'nazev' : 'mediainfo',
-    // chybí aspoň v jedné epizodě; série s epizodou, kde jazyk známe jen z názvu, se neřeší (stejně jako film)
+    // Missing in at least one episode; seasons with an episode whose language is known only from the name are skipped (as with movies).
     extraMissing: states.some((x) => x.audioSource === 'nazev') ? [] : L.extra().filter((c) => states.some((x) => x.extraMissing.includes(c))),
     langs: states.some((x) => x.audioSource === 'nazev') ? [] : [...new Set(states.flatMap((x) => x.langs))],
     quality: [...new Set(states.map((x) => x.quality))].join(' | '),
@@ -98,7 +98,7 @@ async function syncRadarr(ctx) {
     seen.add(key);
     const origLang = L.origLangOf(m.originalLanguage);
     const cur = fileState(m.movieFile, origLang);
-    // Aktualizace na místě: rozběhnuté hledání/stahování drží odkaz na stejný objekt
+    // Update in place: running searches/downloads retain their reference to the same object.
     store.s.items[key] = Object.assign(store.s.items[key] || {}, {
       key, app: 'radarr', arrId: m.id, season: null,
       title: m.title, year: m.year, poster: posterOf(m.images), monitored: m.monitored,
@@ -106,7 +106,7 @@ async function syncRadarr(ctx) {
       addedAt: m.movieFile.dateAdded,
       current: { ...cur, fileIds: [m.movieFile.id], files: 1, sceneName: m.movieFile.sceneName || m.movieFile.relativePath, truncated: truncationOf(m) },
     });
-    delete store.s.items[key].missing; // první stažení (firstgrab.js) je v knihovně
+    delete store.s.items[key].missing; // first download (firstgrab.js) has reached the library
     applyLangCheck(store.s.items[key]);
   }
   return seen;
@@ -126,7 +126,7 @@ async function syncSonarr(ctx) {
       const origLang = L.origLangOf(s.originalLanguage);
       const bySeason = new Map();
       for (const f of files) {
-        if (!f.seasonNumber) continue; // speciály (S00) přeskakujeme
+        if (!f.seasonNumber) continue; // skip specials (S00)
         if (!bySeason.has(f.seasonNumber)) bySeason.set(f.seasonNumber, []);
         bySeason.get(f.seasonNumber).push(f);
       }
@@ -161,11 +161,11 @@ async function syncLibrary(ctx) {
     try {
       const seen = await fn(ctx);
       counts[name] = seen.size;
-      // Chybějící položky, které Updaterr právě stahuje poprvé (firstgrab.js) – soubor ještě nemají, nemazat
+      // Missing items that Updaterr is currently downloading for the first time (firstgrab.js) – no file yet, do not delete.
       for (const [key, it] of Object.entries(store.s.items)) {
         if (it.missing && key.startsWith(name + ':') && !seen.has(key) && ctx.firstGrab?.tracked(key)) seen.add(key);
       }
-      // Položky, které z Radarru/Sonarru zmizely (smazané filmy/série), zahodit
+      // Discard items removed from Radarr/Sonarr (deleted movies/seasons).
       for (const key of Object.keys(store.s.items)) {
         if (key.startsWith(name + ':') && !seen.has(key)) delete store.s.items[key];
       }
@@ -178,14 +178,14 @@ async function syncLibrary(ctx) {
       store.log('error', I18N.t('library.syncFailed', { app: name, error: e.message }));
     }
   }
-  // líně – search.js načítá library.js
+  // Load lazily – search.js imports library.js.
   require('./search').expireStaleProposals(ctx);
   store.s.lastSync = new Date().toISOString();
   store.save();
   store.log('info', I18N.t('library.loaded', { sec: ((Date.now() - t0) / 1000).toFixed(1), counts: Object.entries(counts).map(([k, v]) => `${k} ${v}`).join(', ') }));
 }
 
-// Znovunačtení jedné položky (po importu)
+// Reload one item (after import).
 async function refreshItem(ctx, item) {
   if (item.app === 'radarr') {
     const m = await ctx.radarr.get(`/movie/${item.arrId}`);

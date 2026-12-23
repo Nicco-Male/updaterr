@@ -1,8 +1,8 @@
-// Rozpoznání jazyka řeči ve zvukových stopách (whisper.cpp + Silero VAD).
+// Speech language recognition in audio tracks (whisper.cpp + Silero VAD).
 //
-// Značky jazyka ve stopách občas lžou – typicky soubory z YouTube mají českou stopu označenou jako "eng".
-// Tady si stopu "poslechneme": z několika míst souboru vezmeme 90 s, VAD z nich vybere jen úseky s řečí
-// (hudba, ruchy a vzdechy by jinak vycházely jako angličtina) a Whisper určí jazyk.
+// Track language tags sometimes lie – typically YouTube files have Czech audio tagged as "eng".
+// Here we "listen" to the track: take 90 s at several points in the file, and VAD selects only speech segments
+// (music, noises and sighs would otherwise be detected as English), then Whisper identifies the language.
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
@@ -20,13 +20,13 @@ const THREADS = Math.max(1, Math.min(4, os.cpus().length - 1));
 
 const POINTS = [0.15, 0.35, 0.55, 0.75];
 const SEGMENT_SEC = 90;
-const MIN_SPEECH_SEC = 4;      // méně řeči v úseku → úsek nehodnotit
+const MIN_SPEECH_SEC = 4;      // less speech in a segment → do not evaluate the segment
 const MAX_TRACKS = 4;
 
 
 const available = () => [BIN, MODEL, VAD_MODEL].every((f) => fs.existsSync(f));
 
-// Model podle nastavení ('base' | 'small'); když v kontejneru není, použije se základní
+// Model according to settings ('base' | 'small'); if absent in the container, use the base model.
 function modelPath(name) {
   const p = name && name !== 'base' ? path.join(MODEL_DIR, `ggml-${name}.bin`) : MODEL;
   return fs.existsSync(p) ? p : MODEL;
@@ -41,7 +41,7 @@ function run(cmd, args, timeoutMs = 120_000) {
   });
 }
 
-// Výstup whisper-cli → { lang, p, speechSec }
+// whisper-cli output → { lang, p, speechSec }.
 function parseWhisper(out) {
   const det = out.match(/auto-detected language: ([a-z]+) \(p = ([0-9.]+)\)/);
   const speech = out.match(/total duration of speech segments: ([0-9.]+) seconds/);
@@ -53,7 +53,7 @@ function parseWhisper(out) {
   };
 }
 
-// Hlasování přes úseky: vážené pravděpodobností, úseky bez řeči se nepočítají
+// Vote across segments, weighting by probability and ignoring segments without speech.
 function vote(samples) {
   const used = samples.filter((s) => s.lang && (s.speechSec == null || s.speechSec >= MIN_SPEECH_SEC));
   if (!used.length) return { lang: null, confidence: 0, samples: used.length };
@@ -65,7 +65,7 @@ function vote(samples) {
   return { lang: best, confidence: Math.round((bestScore / total) * 100) / 100, agree, samples: used.length };
 }
 
-// Whisper na grafické kartě, když je zapnutá a funguje; jinak (nebo když GPU selže) na procesoru
+// Whisper on GPU when enabled and working; otherwise (or on GPU failure) on CPU.
 async function whisper(args, { gpu = false } = {}) {
   if (gpu && G.usable()) {
     let gpuErr;
@@ -76,7 +76,7 @@ async function whisper(args, { gpu = false } = {}) {
     } catch (e) {
       gpuErr = e;
     }
-    // Za chybu může GPU, jen když na procesoru stejný výpočet projde
+    // The GPU is only at fault if the same calculation succeeds on CPU.
     const out = await run(BIN, args);
     G.noteFailure(gpuErr.message);
     console.warn(t('speech.gpuFallback', { error: gpuErr.message }));
@@ -104,11 +104,11 @@ async function detectStream(file, streamIndex, { duration, startTime = 0, gpu = 
 }
 
 /**
- * Rozhodnutí pro jednu stopu: věřit značce, nebo poslechu?
- *   tag      – jazyk ze značky (ISO 639-1 | 'other' | null)
- *   detected – { lang (ISO 639-1 – Whisper vrací stejné kódy), confidence, agree, samples }
- *   origLang – původní jazyk titulu (ISO 639-1 | 'other')
- * Vrací jazyk, který se má použít (ISO 639-1 | 'other' | null), a zda jde o opravu.
+ * Decision for one track: trust the tag or the detected speech?
+ *   tag      – language from tag (ISO 639-1 | 'other' | null)
+ *   detected – { lang (ISO 639-1 – Whisper returns the same codes), confidence, agree, samples }
+ *   origLang – original title language (ISO 639-1 | 'other')
+ * Returns the language to use (ISO 639-1 | 'other' | null), and whether it is a correction.
  */
 function reconcile(tag, detected, origLang) {
   const d = detected?.lang ? (LANGS.get(detected.lang) ? detected.lang : 'other') : null;
@@ -116,14 +116,14 @@ function reconcile(tag, detected, origLang) {
   if (!d || !sure) return { lang: tag, corrected: false };
   if (!tag) return { lang: d, corrected: true };
   if (tag === d) return { lang: tag, corrected: false };
-  // Blízké jazyky (čeština × slovenština, chorvatština × srbština…) se Whisperu pletou – značce věříme.
-  // Výjimka: slyšet je jazyk originálu, třeba český film se stopou "slo" (originální zvuk se slovenskými
-  // herci nebo prostě špatná značka, ne slovenský dabing) – počítá se jako jazyk originálu.
+  // Whisper confuses similar languages (Czech vs Slovak, Croatian vs Serbian…) – trust the tag.
+  // Exception: speech is in the original language, e.g. a Czech movie with a "slo" track (original audio with Slovak
+  // actors or simply an incorrect tag, not Slovak dubbing) – count it as the original language.
   if (LANGS.get(tag)?.confusable.includes(d)) {
     return d === origLang ? { lang: d, corrected: true } : { lang: tag, corrected: false };
   }
-  // Slyšet je jazyk, který se s primárním jazykem plete (stopa "eng", ve které Whisper slyší slovenštinu, když
-  // se hledá čeština): je to primární jazyk, nebo opravdu ten druhý? Jistá oprava to není – nechat značku a upozornit
+  // Speech is in a language confusable with the primary language (an "eng" track that Whisper detects as Slovak while
+  // searching for Czech): is it the primary language or really the other one? Not a confident correction – retain the tag and warn.
   const primary = require('./lang').primary();
   if (primary && d !== primary && LANGS.get(d)?.confusable.includes(primary)) return { lang: tag, corrected: false, doubtful: true };
   return { lang: d, corrected: true };

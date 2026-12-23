@@ -1,6 +1,6 @@
 const test = require('node:test');
 const assert = require('node:assert');
-require('../src/i18n').setLocale('cs'); // testy ověřují české texty
+require('../src/i18n').setLocale('cs'); // Tests verify Czech text.
 const { attachJobs } = require('../src/jobs');
 const { Downloads } = require('../src/downloads');
 const { candId } = require('../src/search');
@@ -83,9 +83,9 @@ test('stejný release jako výměna i sloučení má různá ID – tlačítko s
   assert.notStrictEqual(candId(p.candidates[0]), candId(p.candidates[1]));
   assert.strictEqual(resolveCandidate(p, candId(p.candidates[0])), 0);
   assert.strictEqual(resolveCandidate(p, candId(p.candidates[1])), 1);
-  // Starší tlačítko sloučení (ID jen z GUID) se přijme, jen když je release v návrhu jednou
+  // Legacy merge button (ID derived only from GUID) is accepted only if the release appears once in the proposal.
   const legacy = require('node:crypto').createHash('sha1').update(guid).digest('hex').slice(0, 10);
   assert.strictEqual(resolveCandidate({ candidates: [{ guid, kind: 'merge' }] }, legacy), 0);
-  assert.strictEqual(resolveCandidate(p, legacy), 1); // = ID výměny (nezměněné)
+  assert.strictEqual(resolveCandidate(p, legacy), 1); // = replacement ID (unchanged)
   assert.strictEqual(resolveCandidate(p, 'neexistuje'), -1);
 });

@@ -1,6 +1,6 @@
 const test = require('node:test');
 const assert = require('node:assert');
-require('../src/i18n').setLocale('cs'); // testy ověřují české texty
+require('../src/i18n').setLocale('cs'); // Tests verify Czech text.
 const { parseRunTime, truncationOf, syncLibrary } = require('../src/library');
 const { mergeCandidates, rememberBadDonor } = require('../src/merge');
 const { evaluateReleases, itemNeeds } = require('../src/search');
@@ -17,7 +17,7 @@ function mkStore(extra = {}) {
   return { settings: { ...DEFAULT_SETTINGS, stagingDir: '/staging', ...extra }, s: { ignoredGuids: {}, items: {}, watchSeries: {}, badDonors: {} }, save() {}, log() {} };
 }
 
-// Hobit: Bitva pěti armád v Radarru – film 144 min, soubor (Remux-1080p, 1,7 GB) jen 19:59
+// The Hobbit: The Battle of the Five Armies in Radarr – movie 144 min, file (Remux-1080p, 1.7 GB) only 19:59.
 const hobbit = (runTime = '19:59', runtime = 144) => ({
   id: 142, title: 'The Hobbit: The Battle of the Five Armies', year: 2014, runtime, hasFile: true, monitored: true,
   originalLanguage: { id: 1, name: 'English' }, images: [],
@@ -83,7 +83,7 @@ test('useknutý soubor: náhrada celým souborem i se stejným jazykem, s varov�
     rel('en720', 'The.Hobbit.The.Battle.of.the.Five.Armies.2014.720p.BluRay.x264-SPARKS', 720, { languages: [{ name: 'English' }] }),
     rel('cz', 'Hobit Bitva peti armad (2014)(CZ)[1080p]'),
   ];
-  // Release, který dřív neprošel sloučením kvůli délce, není jiná verze – délka useknutého souboru o verzi nic neříká
+  // A release that previously failed to merge due to duration is not a different cut – truncated file duration tells us nothing about the cut.
   rememberBadDonor(ctx.store, { id: 'j', itemKey: item.key, title: releases[0].title, guid: 'en' }, 'Nic nešlo sloučit: délka se liší o 124 min – jiná verze filmu');
   const { candidates } = evaluateReleases(item, releases, ctx);
   const by = Object.fromEntries(candidates.map((c) => [c.guid, c]));
@@ -97,7 +97,7 @@ test('useknutý soubor: náhrada celým souborem i se stejným jazykem, s varov�
   }
   assert.ok(by.en720.warnings.some((w) => w.includes('nižší rozlišení')));
 
-  // Bez useknutí se stejný jazyk ve stejném rozlišení nenabízí
+  // Without truncation, the same language at the same resolution is not proposed.
   const whole = { ...item, current: { ...item.current, truncated: null } };
   assert.deepStrictEqual(evaluateReleases(whole, releases, ctx).candidates.map((c) => c.guid), ['cz']);
 });

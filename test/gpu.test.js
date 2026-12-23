@@ -1,11 +1,11 @@
 const test = require('node:test');
 const assert = require('node:assert');
-require('../src/i18n').setLocale('cs'); // testy ověřují české texty
+require('../src/i18n').setLocale('cs'); // Tests verify Czech text.
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
 
-// Prázdný /dev/dri, ať test nezávisí na stroji, kde běží
+// Empty /dev/dri so the test is independent of the host where it runs.
 const dri = fs.mkdtempSync(path.join(os.tmpdir(), 'updaterr-dri-'));
 process.env.GPU_DRI_DIR = dri;
 process.env.WHISPER_GPU_BIN = path.join(dri, 'whisper-cli-vulkan');
