@@ -107,7 +107,18 @@ function recheckMs(store, item) {
 // Smí se nejlepší kandidát stáhnout bez ptaní?
 function autoAllowed(store, item, cand) {
   const st = store.settings;
-  if (!cand || cand.set) return false;
+  if (!cand) return false;
+  if (cand.set) {
+    if (item.app !== 'sonarr' || cand.kind !== 'merge' ||
+        L.primary() !== 'it' || cand.mergeLang !== 'it' ||
+        item.current?.tier !== 1 || !L.audioVerified(item.current) ||
+        !cand.dualDonor || !Array.isArray(cand.parts) || !cand.parts.length) return false;
+    if (!cand.parts.every(p => p.dualDonor && Array.isArray(p.episodeIds) &&
+        p.episodeIds.length && Array.isArray(p.episodes) &&
+        p.episodeIds.length === p.episodes.length)) return false;
+    const ids = cand.parts.flatMap(p => p.episodeIds);
+    if (!ids.every(Number.isInteger) || new Set(ids).size !== ids.length) return false;
+  }
   // Výměna za jinou verzi filmu kvůli dabingu (search.js cutMatchCandidates) – přijdeš o stávající střih
   if (cand.kind === 'cutmatch') return false;
   // Alternativní stopa v jazyce, který soubor už má: který překlad chce, vybírá vždy člověk
