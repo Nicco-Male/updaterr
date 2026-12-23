@@ -1,5 +1,5 @@
-// Hlídání vybraných položek: kontrolují se častěji (watchIntervalDays) a nalezený upgrade se stáhne sám.
-// U seriálu se hlídání nastavuje pro celý seriál (platí i pro série, které teprve přibudou).
+// Watched items are checked more often (watchIntervalDays), and discovered upgrades can download automatically.
+// For a TV series, watching applies to the whole series, including future seasons.
 const L = require('./lang');
 const C = require('./codec');
 
@@ -29,11 +29,11 @@ function setWatch(store, item, { enabled, auto = true, series = item.app === 'so
   store.save();
 }
 
-// Nové tituly (settings.autoWatchNew): film nebo seriál, který se v knihovně objevil poprvé (první stažený
-// soubor), začne hlídat sám – např. se stáhl jen v EN, ale dál se hledá upgrade na všechny hledané jazyky.
-// prevKeys = klíče položek před načtením knihovny. Bez předchozích položek dané aplikace (první načtení,
-// dřív nedostupný Radarr/Sonarr) se nehlídá nic, ať se nezapne hlídání celé knihovny. U seriálu jen nový
-// seriál (žádná jeho série dřív v knihovně), nová série už známého seriálu ne.
+// New titles (settings.autoWatchNew): a movie or series appearing in the library for the first time (first downloaded
+// file) is watched automatically, e.g. an English-only file still needs an upgrade to all wanted languages.
+// prevKeys = item keys before loading the library. Without previous items for the app (first load or
+// previously unavailable Radarr/Sonarr), watch nothing to avoid watching the entire library. Only a new
+// TV series qualifies (no season previously in the library), not a new season of an existing series.
 function autoWatchNew(store, app, prevKeys, seen) {
   const mode = store.settings.autoWatchNew;
   if (!['auto', 'ask'].includes(mode)) return [];
@@ -52,9 +52,9 @@ function autoWatchNew(store, app, prevKeys, seen) {
   return watched;
 }
 
-// První stažení od Updaterru (firstgrab.js) je hotové – hlídání podle autoWatchNew jako u ostatních nových titulů.
-// Položka se do knihovny dostala dřív než soubor, takže ji autoWatchNew za novou nepovažuje. U seriálu jen nový
-// seriál: žádná jiná jeho série se soubory v knihovně (kromě právě stažených `items`).
+// Updaterr first download (firstgrab.js) is finished; apply autoWatchNew as with other new titles.
+// The item entered the library before its file, so autoWatchNew does not consider it new. For a TV series, only a new
+// series qualifies: no other season has files in the library (apart from the just-downloaded items).
 function watchFirst(store, items) {
   const mode = store.settings.autoWatchNew;
   if (!['auto', 'ask'].includes(mode)) return [];
@@ -69,7 +69,7 @@ function watchFirst(store, items) {
   return watched;
 }
 
-// Hledané jazyky (null = výchozí CZ i EN). U seriálu pro celý seriál, i pro série, které teprve přibudou.
+// Wanted languages: null override inherits the library default. Series overrides also apply to future seasons.
 const wantKey = (item) => (item.app === 'sonarr' ? `sonarr:${item.arrId}` : item.key);
 function wantOverrideOf(store, item) {
   return (item && store.s?.wantLangs?.[wantKey(item)]) || null;
@@ -89,7 +89,7 @@ function setWant(store, item, langs) {
   return wantOf(store, item);
 }
 
-// Hledaný formát videa (null = neřešit, 'hevc' | 'av1'). Platí stejně jako hledané jazyky.
+// Wanted video format (null = ignore, 'hevc' | 'av1'). Applies to the same scope as wanted languages.
 function codecOf(store, item) {
   return (item && store.s?.wantCodec?.[wantKey(item)]) || null;
 }
@@ -103,13 +103,13 @@ function setCodec(store, item, codec) {
   return want;
 }
 
-// Interval opakované kontroly pro položku (ms)
+// Item recheck interval (ms)
 function recheckMs(store, item) {
   const st = store.settings;
   return (watchOf(store, item) ? st.watchIntervalDays : st.recheckDays) * 86400e3;
 }
 
-// Smí se nejlepší kandidát stáhnout bez ptaní?
+// May the best candidate download without asking?
 function autoAllowed(store, item, cand) {
   const st = store.settings;
   if (!cand) return false;
@@ -134,27 +134,27 @@ function autoAllowed(store, item, cand) {
       (cur.tierCounts || []).some((n, tier) => n > 0 && L.tierSlots(tier, item.origLang).includes('sec'));
     if (hasSecondary && cand.sec !== true) return false;
   }
-  // Výměna za jinou verzi filmu kvůli dabingu (search.js cutMatchCandidates) – přijdeš o stávající střih
+  // Replacing the movie with another version for dubbing (search.js cutMatchCandidates) loses the current cut.
   if (cand.kind === 'cutmatch') return false;
-  // Alternativní stopa v jazyce, který soubor už má: který překlad chce, vybírá vždy člověk
+  // Alternative track in a language already present: the user must choose the translation.
   if (cand.altAudio) return false;
-  // Useknutý/poškozený soubor v knihovně (library.js truncationOf) – náhradu vždy jen po schválení
+  // Truncated/damaged library file (library.js truncationOf): replacement always requires approval.
   if (item?.current?.truncated) return false;
   const watched = watchOf(store, item)?.auto;
-  // Novější formát videa stahuje sám jen hlídaná položka s automatickým upgradem, ne nastavení celé knihovny
+  // Automatic video codec upgrades are allowed only for explicitly watched items, not globally.
   if (cand.kind === 'codec' && !watched) return false;
-  // Další dabing (extraLang) cíl nepřibližuje – režim „jen cíl“ ho sám nestahuje
+  // Additional dubbing (extraLang) does not advance the goal; target-only mode does not auto-download it.
   const target = !cand.extraLang && L.wantScore(cand.tier, wantOf(store, item), item.origLang) === 3;
   const global = (st.autoGrab === 'target' && target) || st.autoGrab === 'any';
   if (!watched && !global) return false;
   const minConf = watched ? ['sure', 'likely'] : ['sure'];
   if (!minConf.includes(cand.confidence)) return false;
   if (cand.seeders != null && cand.seeders < st.autoMinSeeders) return false;
-  // Horší rozlišení kvůli jazyku jen po schválení – kromě slučování, kde video zůstává
+  // Lower resolution for language upgrades requires approval, except audio merges which preserve video.
   if (cand.kind !== 'merge' && require('./search').lowerRes(cand)) return false;
-  // Release, který by části epizod jazyk zhoršil (série s jednou epizodou v obou jazycích, balík jen v jednom), jen po schválení
+  // Releases that worsen the language of any episodes require approval (e.g. dual-language episode in a single-language pack).
   if (cand.worsens) return false;
-  // Jiná verze filmu (Extended → kino verze) jen po schválení – u výměny přijdeš o střih, u sloučení nejspíš nesedí délka
+  // Different movie editions (extended vs theatrical) require approval: replacement loses the cut, and merges may have a duration mismatch.
   if (cand.otherEdition || cand.otherCut) return false;
   return true;
 }
