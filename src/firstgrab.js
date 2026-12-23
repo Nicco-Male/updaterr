@@ -1,19 +1,19 @@
-// První stažení nově přidaných filmů a sérií (settings.firstGrab): release místo Radarru/Sonarru vybere Updaterr
-// podle svých pravidel (dabing + originál › dabing › originál, pak rozlišení a seedy), ať se jedna věc nestahuje dvakrát – napřed
-// verze, kterou vybral Radarr, a hned potom upgrade od Updaterru.
+// First download of newly added movies and seasons (settings.firstGrab): Updaterr chooses the release instead of Radarr/Sonarr
+// according to its rules (dub + original › dub › original, then resolution and seeders), so nothing is downloaded twice – first
+// the version selected by Radarr, then immediately an upgrade from Updaterr.
 //
-//  - Nové = film nebo série bez souborů, která se mezi chybějícími (monitorované, vydané) objevila až teď:
-//    přidaná třeba z Jellyseerru, nově vydaná, nebo nově zapnutá série. Při prvním průchodu (i po zapnutí)
-//    se jen zapamatuje, co chybí teď – starší chybějící položky zůstávají Radarru/Sonarru. Co v knihovně
-//    soubor už mělo (smazaný soubor), se nestahuje.
-//  - Radarr/Sonarr mohl mezitím stáhnout sám (hledání po přidání, RSS). Vybral-li stejný release, nechá se
-//    mu, jinak se jeho stažení zruší (firstGrabCancelArr) – i to, které se ve frontě objeví až později.
-//  - Nic vhodného, nebo všechny pokusy selhaly → položka se vrátí Radarru/Sonarru a spustí se jejich hledání
-//    (firstGrabFallback). Pak už běží jen běžné upgrady.
+//  - New = a movie or season without files that has only now appeared among missing items (monitored, released):
+//    added, for example, via Jellyseerr, newly released, or a newly enabled season. The first pass (including after enabling)
+//    only records what is currently missing; older missing items remain with Radarr/Sonarr. Anything that already
+//    had a file in the library (deleted file) is not downloaded.
+//  - Radarr/Sonarr may have started its own download in the meantime (search after adding, RSS). If it selected the same release,
+//    let it continue; otherwise cancel its download (firstGrabCancelArr), including one that appears in the queue later.
+//  - Nothing suitable, or all attempts failed → return the item to Radarr/Sonarr and trigger their search
+//    (firstGrabFallback). Only normal upgrades run after that.
 //
-// Chybějící položka žije ve store.s.items s `missing: true` a prázdným `current`, dokud se nestáhne – stahování
-// (downloads.js) ji tak hlídá stejně jako upgrade (mrtvé torrenty, další kandidát, vynucený import, kontrola
-// jazyka). V Knihovně ani v přehledu se neukazuje.
+// A missing item lives in store.s.items with `missing: true` and an empty `current` until downloaded, so download
+// monitoring (downloads.js) treats it like an upgrade (dead torrents, next candidate, forced import, language
+// verification). It is not shown in Library or overview.
 const L = require('./lang');
 const S = require('./seasons');
 const { newId } = require('./store');
@@ -21,8 +21,8 @@ const { posterOf } = require('./library');
 const { fetchReleases, itemLabel, basicReject, makeCandidate, rank, releaseRes, packLangs, isLocalIndexer } = require('./search');
 const { t } = require('./i18n');
 
-const MARGIN_MS = 10 * 60e3;          // cizí stažení až tak dlouho před zjištěním nové položky (hledání po přidání)
-const RETRY_MS = 10 * 60e3;           // chyba (třeba nedostupný indexer) → zkusit znovu za
+const MARGIN_MS = 10 * 60e3;          // allow external downloads this far before discovery of a new item (search after adding)
+const RETRY_MS = 10 * 60e3;           // error (e.g. unavailable indexer) → retry after this interval
 const MAX_TRIES = 3;
 
 const norm = (s) => String(s || '').toLowerCase().replace(/[^a-z0-9]/g, '');
@@ -30,14 +30,14 @@ const hashOf = (x) => String(x || '').toUpperCase();
 const CONF_RANK = { sure: 2, likely: 1, guess: 0 };
 const appName = (app) => (app === 'radarr' ? 'Radarr' : 'Sonarr');
 
-// Stav položky bez souboru
+// State of an item without a file.
 const emptyCurrent = () => ({
   tier: 0, audio: '–', audioSource: 'none', quality: '–', qrank: 0, res: 0, vcodec: null, vcodecName: '–',
   size: 0, fileIds: [], files: 0, tierCounts: [0, 0, 0, 0],
 });
 
-// --- Co chybí -----------------------------------------------------------------------
-// Filmy: monitorované, bez souboru a už vydané (podle minimální dostupnosti v Radarru)
+// --- Missing items -------------------------------------------------------------------
+// Movies: monitored, without a file and released (according to minimum availability in Radarr).
 function missingMovies(movies) {
   const out = new Map();
   for (const m of movies || []) {
@@ -51,7 +51,7 @@ function missingMovies(movies) {
   return out;
 }
 
-// Série: monitorovaný seriál i série, bez jediného souboru a aspoň jedna monitorovaná epizoda už vyšla
+// Seasons: monitored show and season, no files, and at least one monitored episode has aired.
 function missingSeasons(series) {
   const out = new Map();
   for (const s of series || []) {
@@ -70,8 +70,8 @@ function missingSeasons(series) {
   return out;
 }
 
-// Nově chybějící položky jedné aplikace. fg = store.s.firstGrab, items = store.s.items.
-// Bez předchozího průchodu (první spuštění, zapnutí funkce) se jen zapamatuje, co chybí teď.
+// Newly missing items from one application. fg = store.s.firstGrab, items = store.s.items.
+// Without a previous pass (first startup or feature enabled), only record what is currently missing.
 function detectNew(fg, app, missing, items, now = Date.now()) {
   const primed = fg.primed[app];
   const fresh = [];
@@ -79,7 +79,7 @@ function detectNew(fg, app, missing, items, now = Date.now()) {
     if (fg.known[key]) continue;
     fg.known[key] = now;
     if (!primed) continue;
-    if (items[key] && !items[key].missing) continue; // soubor měla – smazaný soubor není nový titul
+    if (items[key] && !items[key].missing) continue; // already had a file – a deleted file is not a new title
     fresh.push(info);
   }
   for (const key of Object.keys(fg.known)) if (key.startsWith(app + ':') && !missing.has(key)) delete fg.known[key];
@@ -87,9 +87,9 @@ function detectNew(fg, app, missing, items, now = Date.now()) {
   return fresh;
 }
 
-// --- Vyhodnocení releasů --------------------------------------------------------------
-// Není s čím porovnávat – každý použitelný release je kandidát, pořadí určí jazyk, jistota, rozlišení, seedy.
-//   siblings – { [season]: item } ostatní chybějící série téhož seriálu, které se taky stahují poprvé
+// --- Release evaluation --------------------------------------------------------------
+// Nothing to compare against: every usable release is a candidate, ranked by language, confidence, resolution and seeders.
+//   siblings – { [season]: item } other missing seasons of the same show also downloading for the first time
 function evaluateFirst(item, releases, ctx, { siblings } = {}) {
   const st = ctx.store.settings;
   const out = [];
@@ -128,12 +128,12 @@ function evaluateFirst(item, releases, ctx, { siblings } = {}) {
       continue;
     }
 
-    // Balík více sérií: importují se jen série, které se taky stahují poprvé
+    // Multi-season pack: only import seasons also downloading for the first time.
     stats.multiSeason++;
     const { segments, langFor } = packLangs(r, evalOpts);
     const targets = seasons.filter((s) => seasonItems[s]);
     const seasonTiers = {};
-    let shown = null; // jazyk nejslabší stahované série
+    let shown = null; // language of the weakest season being downloaded
     for (const s of seasons) {
       const lang = langFor(s);
       const tier = L.tierOf(lang, item.origLang);
@@ -157,13 +157,13 @@ function evaluateFirst(item, releases, ctx, { siblings } = {}) {
   return { candidates: rank(out), stats };
 }
 
-// Záznam fronty Radarru/Sonarru patří k položce (u seriálu k některé ze sérií)
+// Does a Radarr/Sonarr queue entry belong to the item (for a TV show, to one of its seasons)?
 function queueOfItem(app, arrId, seasons, r) {
   if (app === 'radarr') return r.movieId === arrId;
   return r.seriesId === arrId && seasons.includes(r.episode?.seasonNumber ?? r.seasonNumber);
 }
 
-// --- Plánovač ---------------------------------------------------------------------------
+// --- Scheduler ------------------------------------------------------------------------
 
 class FirstGrab {
   constructor(ctx) {
@@ -178,8 +178,8 @@ class FirstGrab {
   get fg() {
     const s = this.ctx.store.s;
     s.firstGrab ??= {};
-    s.firstGrab.known ??= {};   // { [key]: kdy se poprvé objevila mezi chybějícími }
-    s.firstGrab.primed ??= {};  // { radarr: true } – první průchod proběhl
+    s.firstGrab.known ??= {};   // { [key]: when it first appeared among missing items }
+    s.firstGrab.primed ??= {};  // { radarr: true } – first pass completed
     s.firstGrab.queue ??= [];   // [{ key, since, reason, tries, notBefore }]
     return s.firstGrab;
   }
@@ -192,7 +192,7 @@ class FirstGrab {
     return app === 'radarr' ? st.firstGrabMovies && this.ctx.radarr.enabled : st.firstGrabSeries && this.ctx.sonarr.enabled;
   }
 
-  // Chybějící položky, které modul drží (fronta, hledání, stahování) – načtení knihovny je nesmaže
+  // Missing items held by this module (queued, searching, downloading) – the library scan does not delete them.
   tracked(key) {
     return this.current === key || this.fg.queue.some((j) => j.key === key) || this.ctx.busyKeys().has(key);
   }
@@ -206,7 +206,7 @@ class FirstGrab {
     };
   }
 
-  // Webhook (přidání, stažení) → projít hned, ne až za minutu
+  // Webhook (add, download) → scan immediately rather than waiting one minute.
   poke(delayMs = 5000) {
     if (!this.ctx.store.settings.firstGrab) return;
     clearTimeout(this.pokeTimer);
@@ -220,10 +220,10 @@ class FirstGrab {
     this.polling = true;
     try {
       for (const app of ['radarr', 'sonarr']) {
-        // Vypnuto → po zapnutí se znovu jen zapamatuje, co chybí (nestahovat, co mezitím přibylo)
+        // Disabled → when enabled again, only record what is missing (do not download anything added in the meantime).
         if (!this.enabledFor(app)) {
           delete fg.primed[app];
-          // Co ještě čekalo na výběr, vrátit Radarru/Sonarru (rozběhnutá stahování doběhnou)
+          // Return anything still waiting for selection to Radarr/Sonarr (downloads already started will finish).
           for (const j of fg.queue.filter((x) => x.key.startsWith(app + ':') && x.key !== this.current)) {
             const it = store.s.items[j.key];
             if (it) store.log('info', t('firstgrab.disabled', { label: itemLabel(it), app: appName(app) }));
@@ -262,7 +262,7 @@ class FirstGrab {
     const { store } = this.ctx;
     const fg = this.fg;
     const busy = this.ctx.busyKeys();
-    // Sérii mezitím pokryl balík více sérií, nebo položka zmizela
+    // A multi-season pack has covered the season in the meantime, or the item disappeared.
     fg.queue = fg.queue.filter((j) => !busy.has(j.key) && store.s.items[j.key]?.missing);
     const job = fg.queue.find((j) => !j.notBefore || j.notBefore <= Date.now());
     if (!job) return;
@@ -288,7 +288,7 @@ class FirstGrab {
     }
   }
 
-  // Pořád chybí? (Radarr/Sonarr mohl mezitím stáhnout a naimportovat sám)
+  // Still missing? (Radarr/Sonarr may have downloaded and imported it independently in the meantime.)
   async stillMissing(item) {
     if (item.app === 'radarr') return !(await this.ctx.radarr.get(`/movie/${item.arrId}`)).hasFile;
     const files = await this.ctx.sonarr.get('/episodefile', { seriesId: item.arrId });
@@ -309,7 +309,7 @@ class FirstGrab {
     if (!store.s.items[item.key]) return;
     if (!p) return this.handover(item, t('firstgrab.nothing'));
 
-    // Radarr/Sonarr už stahuje stejný release → nechat mu ho
+    // Radarr/Sonarr already downloading the same release → let it continue.
     const foreign = await this.foreignGrabs(item, job.since - MARGIN_MS);
     const best = p.candidates[0];
     const same = foreign.find((f) => norm(f.title) === norm(best.title));
@@ -321,11 +321,11 @@ class FirstGrab {
     }
     const d = await this.ctx.grab(p.id, 0, { auto: true });
     if (foreign.length) {
-      try { await this.cancelForeign(d, await this.client(item.app).queue()); } catch { /* zkusí se při další kontrole stahování */ }
+      try { await this.cancelForeign(d, await this.client(item.app).queue()); } catch { /* retry on the next download check */ }
     }
   }
 
-  // Hledání a návrh pro chybějící položku (i náhrada za mrtvý torrent – volá ho search.searchItem)
+  // Search and propose for a missing item (also a replacement for a dead torrent – called by search.searchItem).
   async search(item, { reason }) {
     const { store } = this.ctx;
     const st = store.settings;
@@ -368,7 +368,7 @@ class FirstGrab {
     return { proposal: p, groupProposal: null, candidates: top };
   }
 
-  // Ostatní chybějící série téhož seriálu, které se stahují poprvé a nic je zrovna nestahuje
+  // Other missing seasons of the same show downloading for the first time, with no active download.
   siblings(item) {
     if (item.app !== 'sonarr') return null;
     const busy = this.ctx.busyKeys();
@@ -377,7 +377,7 @@ class FirstGrab {
       .map((x) => [x.season, x]));
   }
 
-  // Stažení položky z historie Radarru/Sonarru od `since`: [{ downloadId, title, date }]
+  // Download entries for the item from Radarr/Sonarr history since `since`: [{ downloadId, title, date }].
   async grabHistory(app, arrId, season, since) {
     const list = app === 'radarr'
       ? await this.ctx.radarr.get('/history/movie', { movieId: arrId, eventType: 1 })
@@ -390,7 +390,7 @@ class FirstGrab {
     return [...seen.values()];
   }
 
-  // Co Radarr/Sonarr stáhl sám (ne Updaterr) a ještě je ve frontě
+  // Downloads initiated by Radarr/Sonarr (not Updaterr) that are still in the queue.
   async foreignGrabs(item, since) {
     const grabs = await this.grabHistory(item.app, item.arrId, item.season, since);
     if (!grabs.length) return [];
@@ -400,8 +400,8 @@ class FirstGrab {
     return grabs.filter((g) => inQueue.has(g.downloadId) && !ours.has(g.downloadId));
   }
 
-  // Hash torrentu vlastního stažení podle historie (název ve frontě bývá jiný než název releasu) –
-  // bez něj by se vlastní a cizí stažení téhož filmu nedalo rozlišit
+  // Torrent hash for our own download from history (queue title often differs from the release title) –
+  // without it, our download and an external download of the same movie could not be distinguished.
   async identify(d) {
     const parts = this.ctx.downloads.partsOf(d).filter((x) => !x.downloadId && !x.infoHash);
     if (!parts.length) return;
@@ -412,9 +412,9 @@ class FirstGrab {
     }
   }
 
-  // Ve frontě je i stažení, které Radarr/Sonarr spustil sám (hledání po přidání, RSS) → zrušit.
-  // Jen když je jasné, které torrenty jsou naše, a jen rozstahovaná (dokončené se nechávají, už jsou stažená).
-  // Vrací frontu bez zrušených záznamů.
+  // The queue also contains a download started by Radarr/Sonarr itself (search after adding, RSS) → cancel it.
+  // Only if we know which torrents are ours, and only in-progress downloads (leave completed ones, since they are already downloaded).
+  // Returns the queue without the cancelled entries.
   async cancelForeign(d, records) {
     const { store } = this.ctx;
     if (!store.settings.firstGrabCancelArr) return records;
@@ -445,7 +445,7 @@ class FirstGrab {
     return removed.size ? records.filter((r) => !removed.has(hashOf(r.downloadId))) : records;
   }
 
-  // Updaterr to nestáhne → Radarr/Sonarr převezme (spustí hledání, pokud sám nic nestahuje)
+  // Updaterr cannot download it → Radarr/Sonarr takes over (triggers search if it has no active download of its own).
   async handover(item, why) {
     const { store } = this.ctx;
     const app = appName(item.app);
@@ -468,7 +468,7 @@ class FirstGrab {
     this.release(item);
   }
 
-  // Konec prvního stažení bez výsledku – položka zmizí, do knihovny se dostane se souborem
+  // First download ended without a result – the item disappears and will enter the library when it has a file.
   release(item) {
     const { store } = this.ctx;
     const now = new Date().toISOString();
@@ -480,8 +480,8 @@ class FirstGrab {
     store.save();
   }
 
-  // Stahování skončilo bez úspěchu a bez náhrady (downloads.js)
-  // keepProposal: stažení se povedlo (vracejí se jen série, které v balíku nebyly) – návrh zůstává „staženo“
+  // Download ended unsuccessfully with no replacement (downloads.js).
+  // keepProposal: download succeeded (only seasons absent from the pack are returned) – the proposal remains "downloaded".
   async giveUp(d, why, { search = true, keepProposal = false } = {}) {
     const { store } = this.ctx;
     const p = store.s.proposals[d.proposalId];

@@ -1,6 +1,6 @@
 const test = require('node:test');
 const assert = require('node:assert');
-require('../src/i18n').setLocale('cs'); // testy ověřují české texty
+require('../src/i18n').setLocale('cs'); // Tests verify Czech text.
 const { plan } = require('../src/cleanup');
 
 const tor = (hash, extra = {}) => ({ hash: hash.toLowerCase(), progress: 1, ...extra });

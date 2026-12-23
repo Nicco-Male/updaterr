@@ -1,6 +1,6 @@
 const test = require('node:test');
 const assert = require('node:assert');
-require('../src/i18n').setLocale('cs'); // testy ověřují české texty
+require('../src/i18n').setLocale('cs'); // tests assert Czech messages
 const { Updates, parseVersion, cmpVersion, highlights, toRelease } = require('../src/updates');
 const { Inbox } = require('../src/inbox');
 const { DEFAULT_SETTINGS, validateSettings } = require('../src/store');
@@ -22,7 +22,7 @@ Any number of extra dubs per instance.
 `;
 const gh = (tag, extra = {}) => ({ tag_name: tag, html_url: `https://github.com/nechodom/updaterr/releases/tag/${tag}`, published_at: '2026-12-05T10:00:00Z', body: NOTES, ...extra });
 
-// Falešné prostředí: store, zvonek, kanály a GitHub (fetch)
+// Mock environment: store, notification bell, channels and GitHub (fetch)
 function setup({ current = '1.3.1', releases = [gh('v1.4.0'), gh('v1.3.1'), gh('v1.3.0')], settings = {}, state, quiet = false, channels = true, status = 200 } = {}) {
   const logs = [];
   const store = {
@@ -95,7 +95,7 @@ test('nová verze: ohlásí se jednou – zvonek, kanály, přehled pro web', as
   assert.match(sent[0], /<b>Fixes<\/b>\n• Manual search/);
   assert.ok(sent[0].endsWith('https://github.com/nechodom/updaterr/releases/tag/v1.4.0'));
 
-  // další kontrola téže verze už nic neposílá
+  // checking the same version again sends nothing
   advance(13 * 3600e3);
   await up.tick();
   assert.strictEqual(calls.length, 2);
@@ -146,7 +146,7 @@ test('vypnutá kontrola: na GitHub se nejde a nic se nenabízí', async () => {
   await up.tick();
   assert.strictEqual(calls.length, 0);
   assert.strictEqual(up.summary().available, false);
-  // i s poznámkami z dřívějška se vypnutá kontrola tváří jako „nic nového“
+  // even with saved notes, disabled checking reports nothing new
   store.s.updates.releases = [toRelease(gh('v1.4.0'))];
   assert.deepStrictEqual([up.summary().available, up.summary().enabled], [false, false]);
 });
@@ -199,13 +199,13 @@ test('odpověď s chybou (limit GitHubu) ani prázdný seznam nesmažou, co už 
 });
 
 test('po aktualizaci: do zvonku přijde, co je nového; první spuštění a stejná verze nic', async () => {
-  // první spuštění: jen si zapamatuje verzi
+  // first start: just remember version
   const first = setup({ current: '1.4.0' });
   await first.up.tick();
   assert.strictEqual(first.ctx.inbox.list.length, 0);
   assert.strictEqual(first.store.s.updates.ran, '1.4.0');
 
-  // minule běžela 1.3.1, teď 1.4.0 a poznámky jsou z dřívější kontroly
+  // previous version was 1.3.1, now 1.4.0 with notes from previous check
   const state = { ran: '1.3.1', notified: '1.4.0', checkedAt: '2026-12-05T11:00:00Z', releases: [toRelease(gh('v1.4.0')), toRelease(gh('v1.3.1'))] };
   const { up, ctx, calls, sent } = setup({ current: '1.4.0', state });
   await up.tick();
@@ -218,7 +218,7 @@ test('po aktualizaci: do zvonku přijde, co je nového; první spuštění a ste
   await up.tick();
   assert.strictEqual(ctx.inbox.list.length, 1, 'jen jednou');
 
-  // bez poznámek (GitHub nedostupný, kontrola vypnutá) aspoň obecný text; návrat ke starší verzi nic
+  // without notes (unavailable GitHub or checking disabled), at least generic text; downgrade does not notify
   const blind = setup({ current: '1.4.0', state: { ran: '1.3.1' }, settings: { updateCheck: false } });
   await blind.up.tick();
   assert.strictEqual(blind.ctx.inbox.list[0].text, 'Předtím 1.3.1. Otevři a podívej se, co se změnilo.');
@@ -239,14 +239,14 @@ test('web: poznámky k vydání se vykreslí bezpečně', () => {
   assert.match(html, /^<h3>New<\/h3><p><b>More dub languages<\/b> \(#11\)<br>Any number of extra dubs per instance\.<\/p>/);
   assert.match(html, /<ul><li>shown in the header<\/li><li>sent to Telegram<\/li><\/ul>/);
   assert.match(html, /<code>maxSearchesPerDay<\/code>/);
-  // HTML z poznámek je text, odkazy jen na http(s), uvozovky nevyskočí z atributu
+  // HTML in notes stays text; links only http(s); quotes cannot escape attributes
   const bad = mdLite('<img src=x onerror=alert(1)> [a](javascript:alert(1)) [b](https://x.y/"onmouseover="z) <script>x</script>');
   assert.ok(!/<img|<script|javascript:alert\(1\)"|"onmouseover="/.test(bad));
   assert.match(bad, /&lt;img src=x/);
   assert.match(mdLite('[ok](https://github.com/nechodom/updaterr)'), /^<p><a href="https:\/\/github\.com\/nechodom\/updaterr" target="_blank" rel="noopener noreferrer">ok<\/a><\/p>$/);
-  // vnořené odrážky a pokračování řádku
+  // nested bullets and line continuation
   assert.strictEqual(mdLite('- a\n  - b\n  pokračování\n- c'), '<ul><li>a<ul><li>b pokračování</li></ul></li><li>c</li></ul>');
-  // kurzíva jen kolem slov – hvězdička v textu (2 * 3, *.mkv) zůstane
+  // italic only around words: asterisks in text (2 * 3, *.mkv) remain
   assert.strictEqual(mdLite('Settings → *More dub languages* (2 * 3 * 4, *.mkv)'), '<p>Settings → <i>More dub languages</i> (2 * 3 * 4, *.mkv)</p>');
   assert.strictEqual(mdLite(''), '');
   assert.strictEqual(mdLite(null), '');

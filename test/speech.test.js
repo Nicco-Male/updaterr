@@ -1,6 +1,6 @@
 const test = require('node:test');
 const assert = require('node:assert');
-require('../src/i18n').setLocale('cs'); // testy ověřují české texty
+require('../src/i18n').setLocale('cs'); // tests assert Czech messages
 const { parseWhisper, vote, reconcile } = require('../src/speech');
 const { applyLangCheck, prune } = require('../src/langcheck');
 const { DEFAULT_SETTINGS } = require('../src/store');
@@ -26,24 +26,24 @@ test('vote – úseky bez řeči se nepočítají', () => {
 
 test('reconcile – kdy věřit poslechu', () => {
   const sure = (lang) => ({ lang, confidence: 0.9, agree: 3, samples: 4 });
-  // YouTube webm: česká stopa označená jako eng
+  // YouTube webm: Czech track tagged as eng
   assert.deepStrictEqual(reconcile('en', sure('cs')), { lang: 'cs', corrected: true });
-  // značka sedí
+  // tag matches
   assert.deepStrictEqual(reconcile('cs', sure('cs')), { lang: 'cs', corrected: false });
-  // čeština × slovenština – Whisper se plete, platí značka
+  // Czech vs Slovak: Whisper is confused, retain tag
   assert.deepStrictEqual(reconcile('sk', sure('cs')), { lang: 'sk', corrected: false });
   assert.deepStrictEqual(reconcile('sk', sure('cs'), 'en'), { lang: 'sk', corrected: false });
-  // český film se stopou "slo" a českou řečí (slovenští herci) → čeština
+  // Czech film with slo tag and Czech speech (Slovak actors): Czech
   assert.deepStrictEqual(reconcile('sk', sure('cs'), 'cs'), { lang: 'cs', corrected: true });
-  // značka "cze" u českého filmu zůstává, i když Whisper slyší slovenštinu
+  // cze tag in Czech film remains even when Whisper hears Slovak
   assert.deepStrictEqual(reconcile('cs', sure('sk'), 'cs'), { lang: 'cs', corrected: false });
-  // nejisté → pořád značka
+  // uncertain: retain tag
   assert.deepStrictEqual(reconcile('sk', { lang: 'cs', confidence: 0.9, agree: 1, samples: 1 }, 'cs'), { lang: 'sk', corrected: false });
-  // bez značky → podle poslechu
+  // untagged: use listening result
   assert.deepStrictEqual(reconcile(null, sure('en')), { lang: 'en', corrected: true });
-  // nejisté (jen jeden úsek s řečí) → značka
+  // uncertain (one speech segment): retain tag
   assert.deepStrictEqual(reconcile('en', { lang: 'cs', confidence: 1, agree: 1, samples: 1 }), { lang: 'en', corrected: false });
-  // bez řeči → značka
+  // no speech: retain tag
   assert.deepStrictEqual(reconcile('en', { lang: null, confidence: 0, samples: 0 }), { lang: 'en', corrected: false });
 });
 
@@ -81,7 +81,7 @@ test('reconcile – "eng" se slovenštinou z poslechu není jistá oprava (Whisp
   assert.deepStrictEqual(reconcile('en', sure('sk')), { lang: 'en', corrected: false, doubtful: true });
   assert.deepStrictEqual(reconcile('en', sure('sk'), 'cs'), { lang: 'en', corrected: false, doubtful: true });
   assert.deepStrictEqual(reconcile('other', sure('sk')), { lang: 'other', corrected: false, doubtful: true });
-  // čeština z poslechu u "eng" je pořád jistá oprava (YouTube)
+  // listening result of Czech on eng-tagged track remains a confident correction (YouTube)
   assert.deepStrictEqual(reconcile('en', sure('cs')), { lang: 'cs', corrected: true });
 });
 
@@ -107,7 +107,7 @@ test('LangChecker – hromadný poslech knihovny: fronta, přeskočení ověřen
     lc.verify = async (_ctx, item) => {
       heard.push(item.key);
       item.langCheck = { fileIds: item.current.fileIds, corrected: item.key === 'a' };
-      // "a": značka cze/eng, ve skutečnosti jen EN → horší, hledat znovu
+      // a: tagged cze/eng but actually EN only: worse, search again
       return item.key === 'a' ? { changed: true, before: 3, after: 1, langCheck: item.langCheck } : { changed: false, langCheck: item.langCheck };
     };
     items.a.lastSearchedAt = '2026-10-01T00:00:00Z';
@@ -127,7 +127,7 @@ test('LangChecker – hromadný poslech knihovny: fronta, přeskočení ověřen
     assert.strictEqual(inbox.length, 1);
     assert.match(inbox[0].text, /4 položky, chybně označené stopy u 1/);
 
-    // znovu vše (force) – i už ověřené; zrušení zahodí zbytek
+    // force all again, including verified; cancellation discards remaining items
     assert.strictEqual(lc.enqueueAll(['a', 'b'], { force: true }), 2);
     await lc.tick();
     assert.deepStrictEqual(heard.slice(3), ['a']);

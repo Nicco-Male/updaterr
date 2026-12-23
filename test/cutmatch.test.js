@@ -1,6 +1,6 @@
 const test = require('node:test');
 const assert = require('node:assert');
-require('../src/i18n').setLocale('cs'); // testy ověřují české texty
+require('../src/i18n').setLocale('cs'); // Tests verify Czech text.
 const { rememberBadDonor } = require('../src/merge');
 const { evaluateReleases, withCutMatch, candId } = require('../src/search');
 const { Downloads } = require('../src/downloads');
@@ -14,7 +14,7 @@ const GB = 1024 ** 3;
 const rel = (guid, title, res = 1080, extra = {}) => ({ guid, indexerId: 1, indexer: '1337x', title, seeders: 40, size: 8 * GB, protocol: 'torrent',
   quality: { quality: { name: `Bluray-${res}p`, resolution: res, source: 'bluray' } }, languages: [], rejections: [], ...extra });
 
-// Hobit: Šmakova dračí poušť – soubor Extended jen EN, CZ dabing existuje jen ke kino verzi (720p)
+// The Hobbit: The Desolation of Smaug – Extended file is EN only, CZ dub exists only for the theatrical cut (720p).
 const smaug = () => ({
   key: 'radarr:141', app: 'radarr', arrId: 141, title: 'The Hobbit: The Desolation of Smaug', year: 2013, origLang: 'en',
   current: { tier: 1, audio: 'eng', audioSource: 'mediainfo', quality: 'Bluray-1080p', res: 1080, qrank: 35, fileIds: [42],
@@ -77,17 +77,17 @@ test('verze k dabingu: CZ jen ke kino verzi → kino verze v 1080p + CZ zvuk, p�
 test('verze k dabingu: nenabízí se, když dabing sedí ke stávající verzi nebo chybí obraz stejné verze', () => {
   const ctx = { store: mkStore(), qbit: { enabled: true } };
   const item = smaug();
-  // CZ Extended existuje → normální přidání zvuku, žádná výměna verze
+  // CZ Extended exists → ordinary audio addition, no cut replacement.
   const ext = [...smaugReleases(), rel('czext', 'The Hobbit: The Desolation of Smaug - Extended Edition (2013)(CZ)', 1080, { indexer: 'SkTorrent' })];
   const withExt = evaluateReleases(item, ext, ctx);
   assert.ok(withExt.merges.some((m) => m.guid === 'czext' && !m.otherCut));
   assert.strictEqual(withExt.combos.length, 0, 'dabing ke stávající verzi má přednost');
-  // Kino verze jen v nižším rozlišení než soubor → obraz by se zhoršil
+  // Theatrical cut only available at a lower resolution than the file → video would be downgraded.
   const low = smaugReleases().filter((r) => r.guid !== 'kino');
   assert.strictEqual(evaluateReleases(item, low, ctx).combos.length, 0);
-  // Bez qBittorrentu se přidat zvuk nedá
+  // Audio cannot be added without qBittorrent.
   assert.strictEqual(evaluateReleases(item, smaugReleases(), { store: mkStore(), qbit: { enabled: false } }).combos.length, 0);
-  // Donor stejného jména jako soubor, který jen nesedí délkou – verzi z názvu nepoznáme, není co nabídnout
+  // Donor has the same title as the file, but mismatches in duration – the title reveals no cut, so nothing can be proposed.
   const same = { ...item, current: { ...item.current, sceneName: 'The.Hobbit.The.Desolation.of.Smaug.2013.1080p.BluRay.x264-RiPPY' } };
   rememberBadDonor(ctx.store, { id: 'j', itemKey: item.key, title: FTU, guid: 'ftu' }, 'Nic nešlo sloučit: délka se liší o 25 min – jiná verze filmu');
   assert.strictEqual(evaluateReleases(same, smaugReleases(), ctx).combos.length, 0);
@@ -123,7 +123,7 @@ test('verze k dabingu: po importu nového souboru se rovnou přidá zvuk z donor
   };
   const dl = new Downloads(ctx);
   const c = evaluateReleases(item, smaugReleases(), { store, qbit: { enabled: true } }).combos[0];
-  // Radarr naimportoval kino verzi
+  // Radarr imported the theatrical cut.
   item.current = { ...item.current, fileIds: [99], sceneName: 'The.Hobbit.The.Desolation.of.Smaug.2013.1080p.BluRay.x264-SPARKS' };
   const d = { id: 'd1', itemKey: item.key, label: 'The Hobbit: The Desolation of Smaug (2013)', candidate: c };
   await dl.chainMerge(d);
@@ -134,9 +134,9 @@ test('verze k dabingu: po importu nového souboru se rovnou přidá zvuk z donor
   assert.strictEqual(d.chainedMergeId, 'm1');
   assert.deepStrictEqual(store.s.badDonors, {}, 'blokace kvůli délce ke starému souboru zapomenutá');
 
-  // Donor zmizel a jiný není → varování u stažení, nic se nespustí
+  // Donor disappeared and no alternative exists → download warning, nothing starts.
   const d2 = { id: 'd2', itemKey: item.key, label: d.label, candidate: c };
-  // nové připojení = vlastní paměť hledání (stejné hledání se jinak pár minut neopakuje)
+  // New connection = its own search cache (otherwise identical searches are not repeated for a few minutes).
   ctx.radarr = { searchReleases: async () => smaugReleases().filter((r) => r.guid !== 'ftu') };
   await dl.chainMerge(d2);
   assert.strictEqual(grabs.length, 1);

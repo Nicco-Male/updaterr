@@ -1,7 +1,7 @@
 'use strict';
 /* ==========================================================================
-   Notifikační centrum – zvonek v horní liště
-   Data: /api/notifications (src/inbox.js). Používá pomocné funkce a stav z app.js.
+   Notification center – bell in the top bar
+   Data: /api/notifications (src/inbox.js). Uses helpers and state from app.js.
    ========================================================================== */
 (() => {
   const NC = { list: [], unread: 0, filter: lsGet('nc.filter', 'all'), open: false, seen: null, json: '' };
@@ -84,7 +84,7 @@
       const json = JSON.stringify(data);
       if (json === NC.json) return;
       NC.json = json;
-      // Nové nepřečtené od posledního načtení → krátký toast (ne při prvním načtení stránky)
+      // New unread notifications since last refresh → brief toast (not on initial page load)
       if (NC.seen) {
         const fresh = data.list.filter((n) => !n.read && NC.seen.get(n.id) !== n.t);
         if (fresh.length && !NC.open) {
@@ -97,7 +97,7 @@
       NC.unread = data.unread;
       badge();
       render();
-    } catch { /* server nedostupný – ukáže stavový řádek */ }
+    } catch { /* server unavailable – shown in the status bar */ }
   }
 
   function setOpen(open) {
@@ -120,7 +120,7 @@
     try { NC.unread = (await api('POST', 'notifications/read', { ids })).unread; NC.json = ''; badge(); } catch (e) { toast(e.message, { error: true }); }
   }
 
-  // Kam oznámení vede: čekající návrh → Návrhy, úloha → Aktivita, jinak detail položky nebo záložka
+  // Notification destination: pending proposal → Proposals, job → Activity, otherwise item details or tab
   async function go(n) {
     if (!n.read) markRead([n.id]);
     setOpen(false);
@@ -184,7 +184,7 @@
     }
   });
 
-  // Zavřít klikem mimo panel (pointerdown – dřív, než se panel po kliknutí překreslí)
+  // Close by clicking outside the panel (pointerdown – before the panel re-renders after the click)
   document.addEventListener('pointerdown', (e) => {
     if (NC.open && !panel.contains(e.target) && !btn.contains(e.target)) setOpen(false);
   });

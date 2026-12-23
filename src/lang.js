@@ -1,21 +1,21 @@
-// Detekce jazyků (audio stopy) – z MediaInfo souboru i z názvu releasu – a výpočet "úrovně".
+// Detect audio languages from file MediaInfo and release names, and calculate the tier.
 //
-// Pracuje se dvěma jazyky z nastavení: hledaný (primární) jazyk dabingu, třeba čeština, a druhý jazyk,
-// obvykle originál (angličtina). Jazyky jsou kódy ISO 639-1 ('cs', 'en', 'de'…), viz languages.js.
-// Úrovně (tier):
-//   3 = primární + druhý (cíl)   2 = jen primární   1 = jen druhý   0 = nic z toho / neznámé
-// U děl, jejichž originál je v primárním jazyce, je cílem samotný primární jazyk (počítá se jako 3).
-// Hledané jazyky položky (want) jsou "sloty" 'pri' / 'sec', ať platí i po změně jazyků v nastavení.
+// Uses two languages from settings: the wanted (primary) dubbing language, e.g. Czech, and a second language,
+// typically the original (English). Languages are ISO 639-1 codes ('cs', 'en', 'de'…), see languages.js.
+// Tiers:
+//   3 = primary + secondary (goal)   2 = primary only   1 = secondary only   0 = neither / unknown
+// When the original language is the primary language, the primary language alone is the goal (counts as tier 3).
+// Wanted languages (want) are slots 'pri' / 'sec' so they still apply after the settings change.
 const LANGS = require('./languages');
 const { t } = require('./i18n');
 
 let PRI = 'cs';
 let SEC = 'en';
-// Další dabingové jazyky: doplňují se jen přidáním zvukové stopy. O výměně celého souboru a o úrovni (tier)
-// dál rozhodují jen primární a druhý jazyk.
+// Additional dubbing languages are added only by merging an audio track. Full-file replacement and tier
+// are still determined only by the primary and secondary languages.
 let EXTRA = [];
 
-// Jazyky z nastavení (volá server po načtení a po uložení nastavení). Prázdný primární = ještě nenastaveno.
+// Languages from settings (server calls after loading and saving settings). Empty primary means not configured yet.
 function configure({ primary, secondary, extra } = {}) {
   PRI = LANGS.get(primary) ? primary : null;
   SEC = LANGS.get(secondary) && secondary !== PRI ? secondary : PRI === 'en' ? null : 'en';
@@ -25,13 +25,13 @@ const primary = () => PRI;
 const secondary = () => SEC;
 const extra = () => EXTRA;
 
-// "es, de;it" → { known: ['es', 'de', 'it'], unknown: [] } – kódy ISO 639-1 ze seznamu v nastavení (bez opakování)
+// "es, de;it" → { known: ['es', 'de', 'it'], unknown: [] } – ISO 639-1 codes from the settings list (deduplicated).
 function parseLangList(v) {
   const codes = [...new Set((Array.isArray(v) ? v : String(v || '').split(/[\s,;]+/)).map((x) => String(x).trim().toLowerCase()).filter(Boolean))];
   return { known: codes.filter((c) => LANGS.get(c)), unknown: codes.filter((c) => !LANGS.get(c)) };
 }
 
-// Zkratka jazyka pro UI ("CZ", "EN", "DE")
+// Language abbreviation for the UI ("CZ", "EN", "DE").
 const label = (code) => LANGS.get(code)?.label || String(code || '?').toUpperCase();
 const slotCode = (slot) => (slot === 'pri' ? PRI : slot === 'sec' ? SEC : slot);
 
@@ -40,10 +40,10 @@ const SUB_WORDS = new Set(['sub', 'subs', 'subbed', 'subtitle', 'subtitles', 'ti
 const DUB_WORDS = new Set(['dub', 'dubbed', 'dubbing', 'audio',
   'dd', 'dd2', 'dd5', 'ddp', 'ddp5', 'ddp7', 'dts', 'ac3', 'aac', 'aac2', 'eac3', 'truehd', 'atmos', 'flac', 'mp3', 'opus',
   ...LANGS.LANGUAGES.flatMap((l) => l.dub)]);
-// Slova, která samy znamenají titulky v daném jazyce ("VOSTFR" = originál s francouzskými titulky)
+// Words that themselves denote subtitles in a language ("VOSTFR" = original with French subtitles).
 const SUB_TOKENS = new Map(LANGS.LANGUAGES.flatMap((l) => l.subTokens.map((w) => [w, l.code])));
 
-// Krátké kódy pro rozdělení "CZtitulky", "ENsub", "PLdub"
+// Short codes for splitting "CZtitulky", "ENsub", "PLdub".
 const SHORT = [...new Set(LANGS.LANGUAGES.flatMap((l) => l.tokens).filter((w) => /^[a-z]{2,3}$/.test(w)))];
 const GLUED_RE = new RegExp(`\\b(${SHORT.join('|')})(dab\\w*|dub\\w*|tit\\w*|sub\\w*)\\b`, 'g');
 
@@ -54,7 +54,7 @@ const tierLabels = () => ({
   0: t('tier.none', { p: label(PRI), s: label(SEC) }),
 });
 const tierLabel = (tier) => tierLabels()[tier] ?? '?';
-// U děl s originálem v primárním jazyce je cílem samotný primární jazyk – "CZ + EN" by mátlo
+// For works originally in the primary language, that language alone is the goal – "CZ + EN" would be misleading.
 const tierText = (tier, origLang) => (tier === 3 && origLang && origLang === PRI ? t('tier.origOnly', { p: label(PRI) }) : tierLabel(tier));
 
 const langOf = (tok) => LANGS.fromToken(tok);
@@ -66,8 +66,8 @@ function audioFromMediaInfo(audioLanguages) {
   return { pri: Boolean(PRI) && langs.includes(PRI), sec: Boolean(SEC) && langs.includes(SEC), langs, known: langs.length > 0, raw: audioLanguages || '' };
 }
 
-// "(DE/EN)", "ES-EN", "DE+EN": krátké kódy, které samy nebereme (de, es, it… jsou běžná slova), platí
-// v seznamu jazyků spojeném / - +, když je v něm aspoň jeden jednoznačný jazyk. Nahradí se jednoznačným slovem.
+// "(DE/EN)", "ES-EN", "DE+EN": short codes we do not accept alone (de, es, it… are common words) are valid
+// in language lists joined by / - + if at least one language is unambiguous. Replace with an unambiguous word.
 const PAIR_RE = /(?<![\p{L}\p{N}])[a-z]{2,3}(?:[\/+-][a-z]{2,3})+(?![\p{L}\p{N}])/gu;
 const strongToken = (code) => LANGS.get(code)?.tokens.find((w) => langOf(w) === code) || null;
 function expandPairs(s) {
@@ -76,22 +76,22 @@ function expandPairs(s) {
     if (!parts.some((p) => langOf(p)) || !parts.every((p) => langOf(p) || strongToken(p))) return m;
     return parts.map((p) => (langOf(p) ? p : strongToken(p))).join(' ');
   })
-    // Samotný kód v závorkách – "(DE)", "[ES]", "(IT dabing)": v závorce je to označení jazyka, ne slovo
+    // Standalone code in brackets – "(DE)", "[ES]", "(IT dabing)": a bracketed code denotes a language, not a word.
     .replace(/([([])\s*([a-z]{2,3})(?=\s*[)\]]|\s+\p{L})/gu, (m, br, code) => (!langOf(code) && strongToken(code) ? `${br}${strongToken(code)}` : m));
 }
 
-// Hranice skupin: závorky, "+" a " - " oddělují části názvu – "(CZ/EN)(CZ titulky)" jsou dvě různé informace
+// Group boundaries: brackets, "+" and " - " separate title parts – "(CZ/EN)(CZ titulky)" are two distinct facts.
 const GROUP = '|';
 
 function tokenize(title) {
   const raw = expandPairs(String(title || '').toLowerCase())
-    // "CZtitulky", "CZdab", "ENsub" → rozdělit
+    // Split "CZtitulky", "CZdab", "ENsub".
     .replace(GLUED_RE, '$1 $2')
     .replace(/[()[\]{}+]|\s[-–]\s/g, ` ${GROUP} `)
     .split(/[^\p{L}\p{N}|]+/u)
     .filter(Boolean)
     .filter((tok, i, all) => tok !== GROUP || (i > 0 && all[i - 1] !== GROUP));
-  // "czsk", "czen", "plen" – dva slepené kódy, z nichž aspoň jeden je hledaný
+  // "czsk", "czen", "plen" – two concatenated codes, at least one of which is a wanted language.
   const out = [];
   for (const tok of raw) {
     const half = tok.length / 2;
@@ -105,11 +105,11 @@ function tokenize(title) {
   return out;
 }
 
-// Konec názvu díla: rok, S01/S01E02, rozlišení. Jazykové zkratky před ním můžou být slova z názvu
-// ("En.man.som.heter.Ove.2015" je švédský film, ne anglická verze).
+// End of the work's title: year, S01/S01E02, resolution. Language abbreviations before it may be title words
+// ("En.man.som.heter.Ove.2015" is a Swedish film, not an English version).
 const TITLE_END = /^((19|20)\d\d|s\d{1,2}(e\d{1,3})?|\d{3,4}p|season|serie|staffel|saison|temporada|stagione|sezon)$/;
 
-// Najde ve výrazu jazykové zmínky a rozliší, jestli jde o dabing, nebo titulky.
+// Find language mentions in the phrase and distinguish dubbing from subtitles.
 function parseReleaseTitle(title) {
   const tk = tokenize(title);
   const audio = new Set();
@@ -126,19 +126,19 @@ function parseReleaseTitle(title) {
     const lang = langOf(tok);
     if (!lang) continue;
 
-    // Dopředu: přes řetěz jazyků ("cz en titulky", "cz sk dabing") až k prvnímu ne-jazykovému slovu
-    // (řetěz končí i na hranici skupiny)
+    // Forward: through a chain of languages ("cz en titulky", "cz sk dabing") up to the first non-language word
+    // (the chain also ends at a group boundary).
     let j = i + 1;
     while (j < tk.length && langOf(tk[j])) j++;
     const after = tk[j];
-    // "German.DL" = německý dabing + originál (DL = dual language)
+    // "German.DL" = German dub + original (DL = dual language).
     if (after === 'dl') dual = true;
-    // Dozadu: "titulky cz en", "sub ita eng"
+    // Backward: "titulky cz en", "sub ita eng".
     let k = i - 1;
     while (k >= 0 && langOf(tk[k])) k--;
     const before = tk[k];
 
-    // V názvu díla platí zkratka jen samostatně ("[CZ] Film 2020", "Film CZ 2020") nebo u slova titulky/dabing
+    // A code in the work's title is valid only on its own ("[CZ] Film 2020", "Film CZ 2020") or next to subtitles/dubbing.
     if (i < titleEnd) {
       const explicit = SUB_WORDS.has(after) || DUB_WORDS.has(after) || SUB_WORDS.has(before);
       if (!explicit && !(after === undefined || after === GROUP || j === titleEnd)) continue;
@@ -153,10 +153,10 @@ function parseReleaseTitle(title) {
   return { audio, subs, multi, dual, tokens: tk.filter((x) => x !== GROUP) };
 }
 
-// Vyhodnotí jazyk kandidáta (releasu).
-//   origLang – originální jazyk díla (kód ISO 639-1 | 'other')
-//   arrLangs – jazyky, které vyparsoval Radarr/Sonarr (pole {name})
-//   localIndexer – release pochází z místního trackeru (nastavení localIndexers)
+// Evaluate the candidate (release) language.
+//   origLang – original language of the work (ISO 639-1 code | 'other')
+//   arrLangs – languages parsed by Radarr/Sonarr (array of {name})
+//   localIndexer – release from a local tracker (localIndexers setting).
 function evaluateRelease(title, { origLang = 'en', arrLangs = [], localIndexer = false } = {}) {
   const p = parseReleaseTitle(title);
   let pri = Boolean(PRI) && p.audio.has(PRI);
@@ -165,7 +165,7 @@ function evaluateRelease(title, { origLang = 'en', arrLangs = [], localIndexer =
   const notes = [];
   const P = label(PRI);
 
-  // Radarr/Sonarr parser jako doplněk (zná i pár dalších zápisů) – ale ne, pokud jde o titulky
+  // Supplement with the Radarr/Sonarr parser (recognizes more notations), except for subtitle mentions.
   if (PRI && !pri && !p.subs.has(PRI) && (arrLangs || []).some((l) => LANGS.fromArrName(l?.name) === PRI)) {
     pri = true;
     confidence = 'likely';
@@ -173,16 +173,16 @@ function evaluateRelease(title, { origLang = 'en', arrLangs = [], localIndexer =
 
   const mentionedAudio = p.audio.size > 0;
   if ((p.multi || p.dual) && !(pri && sec)) {
-    // DUAL/MULTI: obvykle originál + dabing
+    // DUAL/MULTI: typically original + dub.
     if (pri && SEC && origLang === SEC) { sec = true; confidence = 'likely'; notes.push(t('lang.note.multiOriginal')); }
-    // S titulky v primárním jazyce je ten jazyk jen v titulcích – MULTI z místního trackeru pak dabing nenaznačuje
+    // With primary-language subtitles, that language is present only in subtitles – MULTI from a local tracker then does not imply dubbing.
     else if (PRI && !pri && localIndexer && !p.subs.has(PRI)) { pri = true; sec = sec || (Boolean(SEC) && origLang === SEC); confidence = 'guess'; notes.push(t('lang.note.multiLocal', { p: P })); }
     else if (!sec && SEC && origLang === SEC) { sec = true; confidence = confidence === 'sure' ? 'likely' : confidence; }
-    // Dílo s originálem v primárním jazyce a DUAL/MULTI: originál je mezi stopami
+    // Work originally in the primary language and DUAL/MULTI: original language is among the tracks.
     else if (PRI && !pri && origLang === PRI) { pri = true; confidence = 'likely'; notes.push(t('lang.note.multiOriginalPrimary', { p: P })); }
   }
   if (!mentionedAudio && !p.multi && !p.dual && !pri) {
-    // Bez zmínky o jazyce = originální znění
+    // No mention of a language means original audio.
     if (SEC && origLang === SEC) sec = true;
     if (PRI && origLang === PRI) pri = true;
     if (confidence === 'sure') confidence = 'likely';
@@ -194,8 +194,8 @@ function evaluateRelease(title, { origLang = 'en', arrLangs = [], localIndexer =
   return { pri, sec, langs: [...p.audio], confidence, notes, subsPri };
 }
 
-// Má release zvuk v jazyce `code`? 'sure' = jazyk je v názvu jako zvuk, 'likely' = uvádí ho jen Radarr/Sonarr,
-// null = ne (nebo jen titulky). Pro další dabingové jazyky – tam se z „MULTI“ ani z originálu nic neodhaduje.
+// Does the release have audio in language code? 'sure' = audio language in the title, 'likely' = only Radarr/Sonarr reports it,
+// null = absent (or subtitles only). For additional dubs – do not infer from MULTI or original language.
 function releaseHasLang(title, code, arrLangs = []) {
   const p = parseReleaseTitle(title);
   if (p.audio.has(code)) return 'sure';
@@ -210,34 +210,34 @@ function tierOf({ pri, sec }, origLang = 'en') {
   return 0;
 }
 
-// Hledané jazyky položky (nastavují se u seriálu nebo filmu). Výchozí jsou oba – pořadí P + S › P › S.
-// Když vybereš jen jeden, cílem je mít ten jeden a ostatní jazyky se neřeší.
+// Wanted languages for the item (set per series or movie). Unrestricted ordering is P + S › P › S.
+// If only one is selected, having that one is the goal and other languages are not required.
 const WANT_LANGS = ['pri', 'sec'];
 function normWant(want) {
   const w = WANT_LANGS.filter((l) => (want || []).includes(l));
-  return w.length && w.length < WANT_LANGS.length ? w : null; // null = výchozí (oba)
+  return w.length && w.length < WANT_LANGS.length ? w : null; // null = both language slots.
 }
 const wantLabel = (want) => (want ? want.map((s) => label(slotCode(s))).join(' + ') : tierLabel(3));
 
-// Sloty, které soubor dané úrovně má
+// Slots present in a file of the given tier.
 function tierSlots(tier, origLang = 'en') {
   if (tier === 3) return PRI && origLang === PRI ? ['pri'] : ['pri', 'sec'];
   return tier === 2 ? ['pri'] : tier === 1 ? ['sec'] : [];
 }
 
-// Úroveň z pohledu hledaných jazyků: bez omezení = tier, jinak 3 (má vše hledané) nebo 0
+// Tier from the perspective of wanted languages: unrestricted = tier, otherwise 3 (all wanted languages present) or 0.
 function wantScore(tier, want, origLang = 'en') {
   if (!want) return tier;
   const has = tierSlots(tier, origLang);
   return want.every((l) => has.includes(l)) ? 3 : 0;
 }
 
-// Originální jazyk z Radarru/Sonarru ({ name: 'Czech' }) → 'cs'; neznámý → 'other'
+// Original language from Radarr/Sonarr ({ name: 'Czech' }) → 'cs'; unknown → 'other'.
 function origLangOf(languageObj) {
   return LANGS.fromArrName(languageObj?.name) || 'other';
 }
 
-// --- Kvalita -----------------------------------------------------------------
+// --- Quality -----------------------------------------------------------------
 
 const SOURCE_SCORE = {
   // Radarr
@@ -263,7 +263,7 @@ function resolutionOf(q) {
   return Number((q?.quality || q || {}).resolution) || 0;
 }
 
-// Záloha, když Radarr/Sonarr kvalitu nepozná ("Unknown") – české trackery píšou "[720pHD]", "(1080p)", "4K"
+// Fallback when Radarr/Sonarr does not recognize quality ("Unknown") – Czech trackers use "[720pHD]", "(1080p)", "4K".
 function resolutionFromTitle(title) {
   const m = String(title || '').match(/(?:^|[^a-z0-9])(2160|1080|720|576|480)[pi](?![a-z0-9])|(?:^|[^a-z0-9])(?:(4k|uhd)|(fullhd|fhd))(?![a-z0-9])/i)
     || String(title || '').match(/(2160|1080|720)p/i);
@@ -274,11 +274,11 @@ function resolutionFromTitle(title) {
   return 0;
 }
 
-// Jazyk stávajícího souboru je ověřený: ze značek stop (MediaInfo) nebo poslechem; 'nazev' = jen odhad z názvu
+// Existing file language is verified from track tags (MediaInfo) or listening; 'nazev' = title-based estimate only.
 const audioVerified = (cur) => cur?.audioSource === 'mediainfo' || cur?.audioSource === 'poslech';
 
-// Druh překladu, jak ho uvádí název releasu (hlavně ruské a ukrajinské trackery): dabing, vícehlasý,
-// dvouhlasý, autorský nebo jednohlasý překlad. Jen to, co v názvu opravdu je – nic se neodhaduje.
+// Translation type reported by the release title (mostly Russian and Ukrainian trackers): dub, multi-voice,
+// two-voice, author or single-voice translation. Use only explicit title information, not guesses.
 const VOICE_TYPES = [
   ['dub', /(?<![\p{L}\p{N}])(dub|dubbed|dublyazh|дубляж|дублированн?ый|дубльований)(?![\p{L}\p{N}])/iu],
   ['mvo', /(?<![\p{L}\p{N}])(mvo|многоголос\p{L}*|багатоголос\p{L}*)(?![\p{L}\p{N}])/iu],
@@ -288,11 +288,11 @@ const VOICE_TYPES = [
 ];
 const voiceTypes = (title) => VOICE_TYPES.filter(([, re]) => re.test(String(title || ''))).map(([k]) => k);
 
-// Verze (střih) filmu podle názvu: Extended, Director's Cut… Bez značky = běžná (kino) verze.
-// Délku filmu z názvu nepoznáme – je to jen odhad, potvrdí ho až porovnání délky při slučování.
-// Vedle anglických značek i místní zápisy (prodloužená/rozšířená/režisérská/nesestříhaná verze).
+// Movie edition (cut) from the title: Extended, Director's Cut… No marker = standard theatrical cut.
+// The title cannot tell us the runtime – this is an estimate, confirmed by length comparison during merging.
+// Alongside English markers, local spellings (extended/expanded/director's/uncut edition).
 const EDITIONS = [
-  // EE / EXT = Extended Edition (Tigole „EE“, 3Li „EXT“)
+  // EE / EXT = Extended Edition (Tigole "EE", 3Li "EXT").
   ['extended', /\b(extended|prodlouzena|rozsirena|ee|ext)\b/],
   ['directors', /\b(directors?'?s?[ ._-]?cut|rezisersk[aey])\b/],
   ['unrated', /\b(unrated|uncut|nesestrihana)\b/],
@@ -304,7 +304,7 @@ function editionOf(title) {
   const key = EDITIONS.find(([, re]) => re.test(s))?.[0] || 'theatrical';
   return { key, label: t(`edition.${key}`) };
 }
-// Upozornění, když release podle názvu není stejná verze filmu jako stávající soubor (jinak null)
+// Warn if the release title suggests a different movie edition than the existing file (otherwise null).
 function editionWarning(curTitle, relTitle) {
   const cur = editionOf(curTitle);
   const rel = editionOf(relTitle);

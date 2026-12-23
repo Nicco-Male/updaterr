@@ -26,11 +26,11 @@
   --danger: #f0605d;
   --danger-soft: rgba(240, 96, 93, .13);
 
-  /* úrovně jazyka */
+  /* language tiers */
   --t3: #22a06b;  /* CZ + EN */
-  --t2: #3c74e6;  /* jen CZ */
-  --t1: #c98411;  /* jen EN */
-  --t0: #6b7689;  /* nic / neznámé */
+  --t2: #3c74e6;  /* CZ only */
+  --t1: #c98411;  /* EN only */
+  --t0: #6b7689;  /* none / unknown */
 
   --radius: 14px;
   --radius-sm: 9px;
@@ -81,7 +81,7 @@
 }
 
 /* ==========================================================================
-   Základ
+   Base
    ========================================================================== */
 *, *::before, *::after { box-sizing: border-box; }
 html { -webkit-text-size-adjust: 100%; }
@@ -107,7 +107,7 @@ a:hover { text-decoration: underline; }
 .skip:focus { left: 8px; }
 
 /* ==========================================================================
-   Horní lišta
+   Top bar
    ========================================================================== */
 .topbar {
   position: sticky; top: 0; z-index: 20; display: flex; align-items: center; gap: 20px;
@@ -135,7 +135,7 @@ a:hover { text-decoration: underline; }
 @keyframes ping { 0% { box-shadow: 0 0 0 0 color-mix(in srgb, var(--accent) 60%, transparent); } 100% { box-shadow: 0 0 0 8px transparent; } }
 
 /* ==========================================================================
-   Rozvržení
+   Layout
    ========================================================================== */
 main { max-width: 1320px; margin: 0 auto; padding: 26px 24px 80px; outline: none; }
 .view { animation: fade .22s var(--ease); }
@@ -148,7 +148,7 @@ main { max-width: 1320px; margin: 0 auto; padding: 26px 24px 80px; outline: none
 .section-title { display: flex; align-items: center; gap: 8px; margin: 28px 0 12px; font-size: 12px; text-transform: uppercase; letter-spacing: .06em; color: var(--muted); font-weight: 650; }
 
 /* ==========================================================================
-   Ovládací prvky
+   Controls
    ========================================================================== */
 .btn {
   display: inline-flex; align-items: center; justify-content: center; gap: 7px; height: 34px; padding: 0 14px;
@@ -203,7 +203,7 @@ main { max-width: 1320px; margin: 0 auto; padding: 26px 24px 80px; outline: none
 .switch input:disabled + span { opacity: .45; }
 
 /* ==========================================================================
-   Štítky
+   Badges
    ========================================================================== */
 .tier { display: inline-flex; align-items: center; gap: 5px; height: 22px; padding: 0 9px; border-radius: 11px; font-size: 12px; font-weight: 650; color: #fff; white-space: nowrap; letter-spacing: .01em; }
 .tier.t3 { background: var(--t3); } .tier.t2 { background: var(--t2); } .tier.t1 { background: var(--t1); } .tier.t0 { background: var(--t0); }
@@ -221,13 +221,13 @@ main { max-width: 1320px; margin: 0 auto; padding: 26px 24px 80px; outline: none
 .seeds.good::before { background: var(--ok); } .seeds.ok::before { background: var(--accent); } .seeds.low::before { background: var(--warn); }
 
 /* ==========================================================================
-   Karty
+   Cards
    ========================================================================== */
 .card { background: var(--surface); border: 1px solid var(--border); border-radius: var(--radius); box-shadow: var(--shadow); }
 .card + .card { margin-top: 14px; }
 .card-pad { padding: 18px 20px; }
 
-/* --- Návrh ------------------------------------------------------------- */
+/* --- Proposal ------------------------------------------------------------- */
 .proposal { display: grid; grid-template-columns: 84px minmax(0, 1fr); gap: 18px; padding: 18px 20px; }
 .proposal.settled { opacity: .62; }
 .proposal.flash { animation: flash 1.6s var(--ease); }
@@ -263,7 +263,7 @@ main { max-width: 1320px; margin: 0 auto; padding: 26px 24px 80px; outline: none
 .best-tag { font-size: 10.5px; font-weight: 750; text-transform: uppercase; letter-spacing: .06em; color: var(--t3); }
 .p-foot { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; margin-top: 12px; }
 
-/* --- Prázdný stav ------------------------------------------------------ */
+/* --- Empty state ------------------------------------------------------ */
 .empty { text-align: center; padding: 64px 24px; color: var(--muted); }
 .empty .ic { color: var(--border-strong); margin-bottom: 8px; }
 .empty h3 { margin: 6px 0 4px; color: var(--text); font-size: 16px; }
@@ -276,7 +276,7 @@ details.history > summary .ic { transition: transform .15s; }
 details.history[open] > summary .ic { transform: rotate(90deg); }
 
 /* ==========================================================================
-   Knihovna
+   Library
    ========================================================================== */
 .stats { display: grid; grid-template-columns: repeat(6, minmax(0, 1fr)); gap: 12px; margin-bottom: 14px; }
 .stat {
@@ -294,7 +294,7 @@ details.history[open] > summary .ic { transform: rotate(90deg); }
 .dist { display: flex; height: 8px; border-radius: 4px; overflow: hidden; background: var(--surface-2); margin: 0 0 18px; gap: 2px; }
 .dist div { height: 100%; transition: flex .3s; }
 
-/* Poslech knihovny: kolik je ověřeno a průběh hromadného poslechu */
+/* Library listening: verification count and bulk listening progress */
 .listen { display: flex; align-items: center; gap: 12px; padding: 10px 14px; margin: -6px 0 18px; border-radius: var(--radius); background: var(--surface); border: 1px solid var(--border); }
 .listen.on { border-color: color-mix(in srgb, var(--accent) 45%, var(--border)); background: color-mix(in srgb, var(--accent-soft) 55%, var(--surface)); }
 .listen-ic { flex: none; display: grid; place-items: center; width: 32px; height: 32px; border-radius: 9px; background: var(--surface-2); color: var(--text-2); }
@@ -356,7 +356,7 @@ table.lib { width: 100%; border-collapse: collapse; }
 .more { display: flex; justify-content: center; padding: 14px; border-top: 1px solid var(--border); }
 
 /* ==========================================================================
-   Aktivita
+   Activity
    ========================================================================== */
 .job { padding: 16px 20px; }
 .job-head { display: flex; align-items: flex-start; justify-content: space-between; gap: 12px; flex-wrap: wrap; }
@@ -387,7 +387,7 @@ table.lib { width: 100%; border-collapse: collapse; }
 .state.s-done { color: var(--ok); } .state.s-failed, .state.s-lost, .state.s-blocked { color: var(--danger); } .state.s-cancelled { color: var(--muted); }
 .state.s-downloading, .state.s-grabbed, .state.s-importing, .state.s-ready, .state.s-processing, .state.s-queued { color: var(--accent); }
 
-/* Kompaktní seznam úloh */
+/* Compact job list */
 #act-list > .section-title:first-child { margin-top: 4px; }
 .count-pill { font-size: 11px; font-weight: 650; letter-spacing: 0; padding: 1px 7px; border-radius: 10px; background: var(--surface-2); border: 1px solid var(--border); color: var(--text-2); }
 .jlist { overflow: hidden; }
@@ -442,12 +442,12 @@ table.lib { width: 100%; border-collapse: collapse; }
 .lvl.info { color: var(--muted); background: var(--surface-2); } .lvl.warn { color: var(--warn); background: var(--warn-soft); } .lvl.error { color: var(--danger); background: var(--danger-soft); }
 
 /* ==========================================================================
-   Nastavení
+   Settings
    ========================================================================== */
 .set-layout { display: grid; grid-template-columns: 228px minmax(0, 1fr); gap: 28px; align-items: start; }
 .set-main { display: flex; flex-direction: column; gap: 18px; min-width: 0; max-width: 880px; }
 
-/* Navigace sekcí */
+/* Section navigation */
 .set-nav { position: sticky; top: 80px; display: flex; flex-direction: column; gap: 12px; }
 .set-q { position: relative; display: block; }
 .set-q > .ic { position: absolute; left: 10px; top: 50%; transform: translateY(-50%); color: var(--muted); pointer-events: none; }
@@ -466,7 +466,7 @@ table.lib { width: 100%; border-collapse: collapse; }
 .n-state { margin-left: auto; font-style: normal; font-size: 11px; color: var(--muted); }
 .n-state.dot { width: 7px; height: 7px; border-radius: 50%; background: var(--accent); box-shadow: 0 0 0 3px var(--accent-soft); }
 
-/* Sekce */
+/* Sections */
 .set-sec { margin: 0 !important; scroll-margin-top: 80px; overflow: hidden; }
 .set-head { display: flex; gap: 14px; align-items: flex-start; padding: 18px 22px 16px; }
 .set-ic { width: 36px; height: 36px; border-radius: 10px; display: grid; place-items: center; background: var(--accent-soft); color: var(--accent); flex: none; }
@@ -476,7 +476,7 @@ table.lib { width: 100%; border-collapse: collapse; }
 .set-group { border-top: 1px solid var(--border); }
 .set-group > h3 { margin: 0; padding: 14px 22px 0; font-size: 11.5px; text-transform: uppercase; letter-spacing: .06em; color: var(--muted); font-weight: 650; }
 
-/* Řádek nastavení: popisek vlevo, ovládání vpravo */
+/* Settings row: label on the left, control on the right */
 .field { position: relative; display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 6px 18px; align-items: center; padding: 12px 16px 12px 22px; transition: background .15s; }
 .field + .field { border-top: 1px solid color-mix(in srgb, var(--border) 55%, transparent); }
 .field.block { grid-template-columns: minmax(0, 1fr); }
@@ -504,7 +504,7 @@ table.lib { width: 100%; border-collapse: collapse; }
 .field.off .f-ctl { opacity: .55; }
 .chip.xs { height: 18px; padding: 0 6px; font-size: 11px; border-radius: 5px; }
 
-/* Ovládací prvky */
+/* Controls */
 .num-ctl { display: inline-flex; align-items: center; gap: 8px; }
 .input.num { width: 92px; text-align: right; font-variant-numeric: tabular-nums; }
 .unit { color: var(--muted); font-size: 12.5px; min-width: 36px; }
@@ -528,7 +528,7 @@ table.lib { width: 100%; border-collapse: collapse; }
 .choice:has(input:focus-visible) { box-shadow: var(--ring); }
 .choice:has(input:disabled) { cursor: default; }
 
-/* Odvozené údaje u nastavení */
+/* Derived data alongside settings */
 .set-live { margin: 2px 16px 16px 22px; padding: 12px 14px; border-radius: 11px; background: var(--surface-2); border: 1px solid var(--border); font-size: 12.5px; color: var(--text-2); display: flex; flex-direction: column; gap: 6px; }
 .set-live p { margin: 0; display: flex; gap: 8px; align-items: flex-start; }
 .set-live p .ic { width: 14px; height: 14px; margin-top: 2px; color: var(--muted); }
@@ -539,7 +539,7 @@ table.lib { width: 100%; border-collapse: collapse; }
 .meter { height: 6px; border-radius: 3px; background: var(--surface-3); overflow: hidden; }
 .meter i { display: block; height: 100%; border-radius: 3px; background: var(--accent); transition: width .3s var(--ease); }
 
-/* Připojení */
+/* Connections */
 .conn-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 1px; background: var(--border); border-top: 1px solid var(--border); }
 .conn-row { display: flex; gap: 12px; align-items: center; padding: 12px 18px 12px 22px; background: var(--surface); min-width: 0; }
 .conn-ic { width: 34px; height: 34px; border-radius: 10px; display: grid; place-items: center; background: var(--surface-2); color: var(--muted); flex: none; }
@@ -554,7 +554,7 @@ table.lib { width: 100%; border-collapse: collapse; }
 .webhook .note { margin-top: 10px; overflow-wrap: anywhere; }
 .copy-lbl { width: 56px; flex: none; color: var(--muted); font-size: 12.5px; }
 
-/* Lišta s uložením */
+/* Save bar */
 .savebar .ic { width: 15px; height: 15px; }
 #savebar-text { display: inline-flex; align-items: center; gap: 6px; }
 .savebar.bad #savebar-text { color: var(--danger); }
@@ -569,7 +569,7 @@ table.lib { width: 100%; border-collapse: collapse; }
 .copy-row code { flex: 1; min-width: 0; padding: 7px 10px; border-radius: 8px; background: var(--surface-2); border: 1px solid var(--border); font-family: var(--mono); font-size: 12.5px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 
 /* ==========================================================================
-   Detail (drawer), modál, toasty
+   Details (drawer), modal, toasts
    ========================================================================== */
 .drawer-backdrop { position: fixed; inset: 0; z-index: 40; background: rgba(5, 8, 14, .5); animation: fade .2s; }
 .drawer {
@@ -643,7 +643,7 @@ table.lib { width: 100%; border-collapse: collapse; }
 @keyframes spin { to { transform: rotate(360deg); } }
 
 /* ==========================================================================
-   Zálohy
+   Backups
    ========================================================================== */
 .bk-stats { grid-template-columns: repeat(4, minmax(0, 1fr)); }
 .bk-stats .stat { cursor: default; }
@@ -670,7 +670,7 @@ table.lib { width: 100%; border-collapse: collapse; }
 .bk-toggle { max-width: 360px; }
 
 /* ==========================================================================
-   Responzivita
+   Responsive layout
    ========================================================================== */
 @media (max-width: 1100px) {
   .stats { grid-template-columns: repeat(3, minmax(0, 1fr)); }
@@ -745,7 +745,7 @@ table.lib { width: 100%; border-collapse: collapse; }
   *, *::before, *::after { animation-duration: .01ms !important; transition-duration: .01ms !important; }
 }
 
-/* Upozornění pod hlavičkou: chybí jazyk / náhled jen pro čtení */
+/* Alert below the header: missing language / read-only preview */
 .banner { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; margin: 12px auto 0; max-width: 1280px; padding: 10px 14px;
   border-radius: 10px; background: var(--warn-soft); color: var(--text, inherit); font-size: 13.5px; width: calc(100% - 32px); }
 .banner[hidden] { display: none; }
@@ -753,7 +753,7 @@ table.lib { width: 100%; border-collapse: collapse; }
 .banner a { font-weight: 600; }
 
 /* ==========================================================================
-   Notifikační centrum (notifications.js)
+   Notification center (notifications.js)
    ========================================================================== */
 .nc-wrap { position: relative; flex: none; }
 .nc-btn { position: relative; }

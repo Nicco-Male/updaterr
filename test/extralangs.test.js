@@ -1,6 +1,6 @@
 const test = require('node:test');
 const assert = require('node:assert');
-require('../src/i18n').setLocale('cs'); // testy ověřují české texty
+require('../src/i18n').setLocale('cs'); // Tests verify Czech text.
 const L = require('../src/lang');
 const { fileState } = require('../src/library');
 const { mergeCandidates, neededLang, neededLangs } = require('../src/merge');
@@ -99,7 +99,7 @@ test('paměť hledání: stejné hledání se pár minut neopakuje, souběžné 
   assert.deepStrictEqual(await cachedSearch(failing, 'k', flaky, 1), ['ok'], 'po chybě se hledá znovu');
 });
 
-// --- Chyby nalezené při kontrole -----------------------------------------------------------------------
+// --- Bugs found during checks --------------------------------------------------------------------------
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
@@ -113,7 +113,7 @@ test('stejný release jako donor pro dva jazyky: každá možnost má vlastní i
   const out = mergeCandidates(movie({ tier: 1, extraMissing: ['es'] }), releases, ctx, H);
   assert.deepStrictEqual(out.map((c) => `${c.mergeLang}:${c.guid}`), ['cs:dual', 'es:dual']);
   assert.notStrictEqual(candId(out[0]), candId(out[1]), 'jinak by „přidat ES“ spustilo přidání CZ');
-  // id možnosti pro hlavní jazyk zůstává, jak bylo (čekající návrhy a tlačítka v notifikacích)
+  // ID of the main-language option remains unchanged (pending proposals and notification buttons).
   assert.strictEqual(candId(out[0]), candId({ kind: 'merge', guid: 'dual', mergeLang: 'cs' }));
 });
 
@@ -163,7 +163,7 @@ test('hledání: jeden dotaz → návrh s hlavním jazykem napřed a dalšími d
 
 test('hledání: další dabing nepotlačí výměnu verze filmu kvůli hlavnímu dabingu', () => {
   const ctx = { store: mkStore(), qbit: { enabled: true } };
-  // Extended jen EN; CZ dabing existuje jen ke kino verzi, španělský k Extended
+  // Extended is EN only; CZ dub exists only for the theatrical cut, Spanish for Extended.
   const item = { key: 'radarr:9', app: 'radarr', arrId: 9, title: 'Film', year: 2013, origLang: 'en',
     current: { tier: 1, audio: 'eng', audioSource: 'mediainfo', quality: 'Bluray-1080p', res: 1080, qrank: 35, fileIds: [1], extraMissing: ['es'],
       sceneName: 'Film.2013.Extended.Edition.1080p.BluRay.x264-GRP', truncated: null } };
@@ -234,7 +234,7 @@ test('sloučení dalšího dabingu: stopa se přidá se správnou značkou, nen�
     assert.deepStrictEqual(res.added?.lang, 'es');
     assert.strictEqual(refs[0], 2, 'referenční stopa je originál (EN), ne český dabing');
 
-    // Soubor, který španělštinu už má, se nemění
+    // A file that already has Spanish is not changed.
     A.probe = async (f) => (f === donor ? probe(f, [tr(0, 'es', true)]) : probe(f, [tr(0, 'cs', true), tr(1, 'en'), tr(2, 'es')]));
     const again = await m.mergeOne(j, { path: target, fileId: 1 }, donor);
     assert.strictEqual(again.skipped, true);

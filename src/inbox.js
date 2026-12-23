@@ -1,11 +1,11 @@
-// Notifikační centrum ve webu: stejné události jako Telegram/ntfy (návrhy, stahování, zálohy ke kontrole)
-// a chyby z logu. Ukládá se do state.json (store.s.notifications), nejnovější na konci.
+// Web notification center: same events as Telegram/ntfy (proposals, downloads, backups requiring review)
+// and log errors. Stored in state.json (store.s.notifications), newest last.
 const { newId } = require('./store');
 const I18N = require('./i18n');
 
 const MAX = 300;
 const MAX_AGE_DAYS = 60;
-const MERGE_MS = 6 * 3600e3;   // stejná událost (key) do 6 h → jen zvýšit počet, ne nová položka
+const MERGE_MS = 6 * 3600e3;   // same event (key) within 6 h → just increase the count, not a new entry
 
 class Inbox {
   constructor(store) {
@@ -24,7 +24,7 @@ class Inbox {
       const prev = this.list.findLast((n) => n.key === key);
       if (prev && Date.now() - Date.parse(prev.t) < MERGE_MS) {
         Object.assign(prev, { t: now, level, title, text, link, read: false, count: (prev.count || 1) + 1 });
-        // přesunout na konec (nejnovější)
+        // move to end (most recent)
         this.list.splice(this.list.indexOf(prev), 1);
         this.list.push(prev);
         this.store.save();
@@ -63,13 +63,13 @@ class Inbox {
     if (this.list.length !== before) this.store.save();
   }
 
-  // onlyRead: smazat jen přečtené (nepřečtené zůstanou)
+  // onlyRead: delete read entries only (unread entries remain).
   clear(onlyRead = false) {
     this.store.s.notifications = onlyRead ? this.list.filter((n) => !n.read) : [];
     this.store.save();
   }
 
-  // Chyby z logu (store.log('error', …)) – opakující se chyba (např. nedostupný Radarr) se sloučí
+  // Log errors (store.log('error', …)) – merge recurring errors (e.g. unavailable Radarr).
   fromLog(entry) {
     if (entry.level !== 'error') return;
     const msg = String(entry.msg || '');

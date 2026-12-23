@@ -1,6 +1,6 @@
 const test = require('node:test');
 const assert = require('node:assert');
-require('../src/i18n').setLocale('cs'); // testy ověřují české texty
+require('../src/i18n').setLocale('cs'); // Tests verify Czech text.
 const { plan, TAG } = require('../src/stalled');
 
 const S = { enabled: true, stallMin: 30, retryMin: 120 };
@@ -33,7 +33,7 @@ test('zastavený se po retryMin znovu spustí; když zase stojí, znovu se zasta
   const stopped = tor('stoppedDL', { tags: TAG });
   assert.deepStrictEqual(plan([stopped], recs, S, 119 * MIN).start, []);
   assert.strictEqual(plan([stopped], recs, S, 120 * MIN).start.length, 1);
-  // Po spuštění čeká ve frontě – to se za zaseknutí nepočítá
+  // After startup it waits in the queue – not counted as stalled.
   assert.deepStrictEqual(plan([tor('queuedDL', { tags: TAG })], recs, S, 125 * MIN).stop, []);
   plan([tor('stalledDL', { tags: TAG })], recs, S, 130 * MIN);
   const p = plan([tor('stalledDL', { tags: TAG })], recs, S, 160 * MIN);

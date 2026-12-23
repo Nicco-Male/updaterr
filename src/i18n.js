@@ -1,8 +1,8 @@
-// Překlady textů ze serveru (log, notifikace, chybové hlášky). Slovníky jsou v src/locales/<jazyk>.json,
-// klíče jsou ploché ("search.nothingBetter"). Chybějící klíč se vezme z angličtiny, pak se vrátí klíč samotný.
+// Translations of server text (logs, notifications, error messages). Dictionaries are in src/locales/<language>.json,
+// keys are flat ("search.nothingBetter"). Missing keys fall back to English, then return the key itself.
 //
-//   t('key', { name: 'X' })        → "… X …"   ({name} v textu)
-//   t('key', { count: 3 })         → plurál podle Intl.PluralRules: hodnota je objekt { one, few, many, other }
+//   t('key', { name: 'X' })        → "… X …"   ({name} in the text)
+//   t('key', { count: 3 })         → plural form via Intl.PluralRules: value is an object { one, few, many, other }
 const fs = require('node:fs');
 const path = require('node:path');
 
@@ -15,7 +15,7 @@ const LOCALES = Object.keys(DICT).sort();
 
 let current = 'en';
 
-// 'auto' → jazyk textů podle hledaného jazyka dabingu (když pro něj je překlad), jinak angličtina
+// 'auto' → text language according to the wanted dubbing language (if a translation exists), otherwise English.
 function resolveLocale(uiLanguage, primary) {
   if (uiLanguage && uiLanguage !== 'auto' && DICT[uiLanguage]) return uiLanguage;
   return DICT[primary] ? primary : 'en';
@@ -38,7 +38,7 @@ function t(key, params = {}, loc = current) {
   return format(s, params);
 }
 
-// Název jazyka v jazyce textů ("cs" → "čeština" / "Czech")
+// Language name in the text language ("cs" → "čeština" / "Czech").
 function langName(code, loc = current) {
   try { return new Intl.DisplayNames([loc], { type: 'language' }).of(code) || code; } catch { return code; }
 }

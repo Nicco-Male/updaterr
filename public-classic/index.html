@@ -10,7 +10,7 @@
   <script>try { const t = localStorage.getItem('updaterr.theme'); if (t) document.documentElement.dataset.theme = t; } catch {}</script>
 </head>
 <body>
-  <!-- Ikony (vlastní, ve stylu Lucide) -->
+  <!-- Icons (custom, Lucide style) -->
   <svg width="0" height="0" style="position:absolute" aria-hidden="true">
     <defs>
       <symbol id="i-inbox" viewBox="0 0 24 24"><path d="M22 12h-6l-2 3h-4l-2-3H2"/><path d="M5.45 5.11 2 12v6a2 2 0 0 0 2 2h16a2 2 0 0 0 2-2v-6l-3.45-6.89A2 2 0 0 0 16.76 4H7.24a2 2 0 0 0-1.79 1.11Z"/></symbol>
@@ -85,11 +85,11 @@
     <section id="view-settings" class="view" hidden></section>
   </main>
 
-  <!-- Detail položky -->
+  <!-- Item details -->
   <div class="drawer-backdrop" id="drawer-backdrop" hidden></div>
   <aside class="drawer" id="drawer" aria-hidden="true" aria-labelledby="drawer-title" role="dialog"></aside>
 
-  <!-- Potvrzení -->
+  <!-- Confirmation -->
   <dialog class="modal" id="confirm">
     <form method="dialog">
       <h2 id="confirm-title"></h2>
@@ -102,7 +102,7 @@
   </dialog>
 
   <div class="toasts" id="toasts" aria-live="polite"></div>
-  <!-- Hromadná kontrola (Knihovna) -->
+  <!-- Bulk check (Library) -->
   <dialog class="modal modal-wide" id="bulk" aria-labelledby="bulk-title">
     <form method="dialog">
       <h2 id="bulk-title" data-i18n="bulk.title">Hromadná kontrola</h2>

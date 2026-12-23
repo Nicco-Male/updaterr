@@ -1,8 +1,8 @@
-// Úklid qBittorrentu po importu: torrenty stažené přes Radarr/Sonarr (upgrady z Updaterru) po dokončení smazat
-// i se staženými soubory – v knihovně zůstává importovaná kopie (hardlink/kopie, Radarr/Sonarr torrent nikdy
-// nepřesouvá). qBittorrent má na to vlastní limit seedování, ale vynucené torrenty (Force start) ho ignorují
-// a Radarr/Sonarr „Remove completed“ čeká, až je qBittorrent zastaví – takže by seedovaly navždy.
-// Prochází i starší hotová stahování, takže po zapnutí uklidí i to, co v qBittorrentu zůstalo z dřívějška.
+// qBittorrent cleanup after import: delete torrents downloaded through Radarr/Sonarr (Updaterr upgrades) after completion
+// along with downloaded files – the imported copy remains in the library (hardlink/copy; Radarr/Sonarr never
+// moves torrents). qBittorrent has its own seeding limit, but forced-start torrents ignore it,
+// and Radarr/Sonarr "Remove completed" waits for qBittorrent to stop them – otherwise they seed forever.
+// Also checks older completed downloads, so enabling cleanup removes what previously remained in qBittorrent.
 const { t: tr } = require('./i18n');
 const { satisfied } = require('./seeding');
 
@@ -10,13 +10,13 @@ const hashOf = (x) => String(x || '').toLowerCase();
 const partsOf = (d) => d.parts || [{ downloadId: d.downloadId }];
 
 /**
- * Rozhodne, které torrenty smazat. `downloads` = záznamy stahování, `torrents` = torrents/info z qBittorrentu,
- * `busy` = hashe, které zrovna používá jiná běžící úloha (nesahat). Vrací [{ d, hashes }] – `hashes` může být
- * prázdné (v qBittorrentu už nic není), záznam se pak jen označí jako uklizený. `seeded(t, d)` = torrent už splnil
- * požadavky indexeru na seedování (jinak se nechá a zkusí příště).
+ * Decide which torrents to delete. `downloads` = download records, `torrents` = torrents/info from qBittorrent,
+ * `busy` = hashes currently used by another running job (do not touch). Returns [{ d, hashes }] – `hashes` may be
+ * empty (nothing remains in qBittorrent), then the record is only marked cleaned. `seeded(t, d)` = torrent already meets
+ * the indexer's seeding requirements (otherwise retain and retry later).
  */
 function plan(downloads, torrents, busy, seeded = () => true) {
-  // Jen úplně stažené torrenty, přidané nejpozději při dokončení úlohy (stejný hash mohl někdo stáhnout znovu)
+  // Only fully downloaded torrents added no later than job completion (the same hash may have been downloaded again).
   const byHash = new Map(torrents.map((t) => [hashOf(t.hash), t]));
   const removable = (h, d) => {
     const t = byHash.get(h);
@@ -26,8 +26,8 @@ function plan(downloads, torrents, busy, seeded = () => true) {
   for (const d of downloads) {
     if (d.state !== 'done' || d.torrentsRemoved) continue;
     const hashes = [...new Set(partsOf(d).map((p) => hashOf(p.downloadId)).filter(Boolean))];
-    if (hashes.some((h) => busy.has(h))) continue; // stejný torrent stahuje jiná úloha – počkat, až doběhne
-    // Nedostažený torrent nechat a zkusit příště (záznam se neoznačí jako uklizený)
+    if (hashes.some((h) => busy.has(h))) continue; // same torrent is being downloaded by another job – wait until it finishes
+    // Keep an incomplete torrent and retry later (do not mark record cleaned).
     if (hashes.some((h) => byHash.has(h) && !removable(h, d))) continue;
     out.push({ d, hashes: hashes.filter((h) => byHash.has(h)) });
   }
@@ -49,7 +49,7 @@ class TorrentCleanup {
       ...merger.active().flatMap((j) => (j.parts || [j]).map((x) => hashOf(x.hash))),
     ].filter(Boolean));
     const torrents = (await qbit.req('torrents/info')) || [];
-    // Požadavky indexerů na seedování (seedRespectIndexer): u seriálu se bere delší z dob (epizoda × balík sezóny)
+    // Indexer seeding requirements (seedRespectIndexer): for series, use the longer duration (episode vs season pack).
     const crit = new Map();
     if (store.settings.seedRespectIndexer && this.ctx.seeding) {
       for (const d of all) {
