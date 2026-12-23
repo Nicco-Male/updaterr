@@ -11,6 +11,7 @@ const DEFAULT_SETTINGS = {
   // jazyka se knihovna neprochází – nastavuje se v UI, nebo výchozí hodnotou PRIMARY_LANGUAGE / SECOND_LANGUAGE.
   language: env.PRIMARY_LANGUAGE || '',
   secondLanguage: env.SECOND_LANGUAGE || 'en',
+  defaultWantedLanguages: 'both',
   // Další dabingové jazyky (kódy oddělené čárkou, např. "es,de") – doplňují se jen přidáním zvukové stopy
   extraLanguages: env.EXTRA_LANGUAGES || '',
   uiLanguage: env.UI_LANGUAGE || 'auto', // auto = podle primárního jazyka, když pro něj je překlad, jinak angličtina
@@ -99,7 +100,7 @@ const SETTING_LIMITS = {
   mergeMaxDonorGB: [1], mergeMaxOffsetSec: [1, 600], syncCheckPauseSec: [10], syncWarnMs: [20],
   minResolution: [240, 4320], maxResolution: [240, 4320],
 };
-const SETTING_CHOICES = { autoGrab: ['off', 'target', 'any'], autoWatchNew: ['off', 'auto', 'ask'], speechModel: ['base', 'small'] };
+const SETTING_CHOICES = { defaultWantedLanguages: ['both', 'primary'], autoGrab: ['off', 'target', 'any'], autoWatchNew: ['off', 'auto', 'ask'], speechModel: ['base', 'small'] };
 // Texty, které smějí být prázdné (jazyk ještě nevybraný, žádné místní trackery, staging nenastavený)
 const EMPTY_OK = new Set(['language', 'secondLanguage', 'extraLanguages', 'localIndexers', 'stagingDir', 'stagingDirRadarr', 'stagingDirSonarr']);
 

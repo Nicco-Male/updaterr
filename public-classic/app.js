@@ -30,7 +30,7 @@ const tierChip = (t, orig, tip) => (t == null ? '' : `<span class="tier t${t}"${
 const CONF = { likely: t('conf.likely'), guess: t('common.guess') };
 // Hledané jazyky položky (null = výchozí CZ i EN)
 // Hodnoty jsou sloty pri/sec (primární / druhý jazyk), ne kódy jazyků
-const WANT_OPTS = [['pri,sec', `${LANG.P} + ${LANG.S}`, t('want.both.help', LP)], ['pri', t('tier.onlyP', LP), t('want.pri.help', LP)], ['sec', t('tier.onlyS', LP), t('want.sec.help', LP)]];
+const WANT_OPTS = [['default', t('want.default.label'), t('want.default.help')], ['pri,sec', `${LANG.P} + ${LANG.S}`, t('want.both.help', LP)], ['pri', t('tier.onlyP', LP), t('want.pri.help', LP)], ['sec', t('tier.onlyS', LP), t('want.sec.help', LP)]];
 const wantLabel = (want) => want.map((l) => (l === 'pri' ? LANG.P : l === 'sec' ? LANG.S : l.toUpperCase())).join(' + ');
 const wantText = (want) => (want?.length ? t('want.only', { langs: wantLabel(want) }) : '');
 // Má soubor dané úrovně všechny hledané jazyky? (u českého originálu je "3" samotná čeština)
@@ -763,9 +763,9 @@ function renderDrawer() {
       <div class="d-sec">
         <h4>${t('drawer.want')}</h4>
         <div class="segmented" role="group" aria-label="${t('drawer.want')}">
-          ${WANT_OPTS.map(([v, label, help]) => `<button data-act="dwant" data-key="${esc(it.key)}" data-langs="${v}" title="${esc(help)}" aria-pressed="${(it.want?.join(',') || 'pri,sec') === v}">${label}</button>`).join('')}
+          ${WANT_OPTS.map(([v, label, help]) => `<button data-act="dwant" data-key="${esc(it.key)}" data-langs="${v}" title="${esc(help)}" aria-pressed="${(it.wantOverride?.join(',') || 'default') === v}">${label}</button>`).join('')}
         </div>
-        <p class="muted small" style="margin:8px 0 0">${esc(WANT_OPTS.find(([v]) => v === (it.want?.join(',') || 'pri,sec'))[2])}.${it.app === 'sonarr' ? ` ${t('drawer.wantSeries')}` : ''}</p>
+        <p class="muted small" style="margin:8px 0 0">${esc(WANT_OPTS.find(([v]) => v === (it.wantOverride?.join(',') || 'default'))[2])}.${it.app === 'sonarr' ? ` ${t('drawer.wantSeries')}` : ''}</p>
       </div>
       <div class="d-sec">
         <h4>${t('codec.title')}</h4>
@@ -1275,6 +1275,10 @@ const SETTINGS_UI = [
       { title: t('settings.lang.group.dub'), fields: [
         { k: 'language', label: t('settings.field.language.label'), help: t('settings.field.language.help'), kind: 'lang' },
         { k: 'secondLanguage', label: t('settings.field.secondLanguage.label'), help: t('settings.field.secondLanguage.help'), kind: 'lang' },
+        { k: 'defaultWantedLanguages', label: t('settings.field.defaultWantedLanguages.label'), help: t('settings.field.defaultWantedLanguages.help'), kind: 'choice', options: [
+          ['both', t('settings.field.defaultWantedLanguages.both'), t('settings.field.defaultWantedLanguages.both.help')],
+          ['primary', t('settings.field.defaultWantedLanguages.primary'), t('settings.field.defaultWantedLanguages.primary.help')],
+        ] },
       ] },
       { title: t('settings.lang.group.ui'), fields: [
         { k: 'uiLanguage', label: t('settings.field.uiLanguage.label'), help: t('settings.field.uiLanguage.help'), kind: 'locale' },
@@ -1879,7 +1883,7 @@ async function act(btn, e) {
     case 'dwant': {
       if (btn.getAttribute('aria-pressed') === 'true') return;
       return busy(btn, async () => {
-        const r = await api('POST', `items/${encodeURIComponent(d.key)}/languages`, { langs: d.langs.split(',') });
+        const r = await api('POST', `items/${encodeURIComponent(d.key)}/languages`, { langs: d.langs === 'default' ? null : d.langs.split(',') });
         toast(r.want ? `${t('toast.wantOnly', { langs: wantLabel(r.want) })}${r.app === 'sonarr' ? ` ${t('common.wholeSeries')}` : ''}` : t('toast.wantDefault', LP));
         await refreshAll();
       });

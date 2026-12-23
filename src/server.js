@@ -126,7 +126,7 @@ function itemView(it) {
     originalLanguage: it.originalLanguage, origLang: it.origLang, monitored: it.monitored,
     current: { ...it.current, fileIds: undefined }, needs, status,
     lastSearchedAt: it.lastSearchedAt, lastResult: it.lastResult, ignoredUntil: it.ignoredUntil,
-    proposalId: proposal?.id || null, downloadId: dl?.id || null, watch: W.watchOf(store, it), want, codec, altAudio: it.altAudio || [],
+    proposalId: proposal?.id || null, downloadId: dl?.id || null, watch: W.watchOf(store, it), want, wantOverride: W.wantOverrideOf(store, it), codec, altAudio: it.altAudio || [],
     sync: ctx.dubsync.summary(it), syncable: syncable(it), syncQueued: ctx.dubsync.queued(it.key),
     langFixable: langFixable(it),
     langCheck: it.langCheck ? { ...it.langCheck, fileIds: undefined } : null, langChecking: ctx.langChecker.current === it.key,
@@ -243,6 +243,7 @@ route('PUT', '/api/settings', async (req) => {
   if (sec && !LANGS.get(sec)) throw new Error(I18N.t('settings.err.unknownLanguage', { code: sec }));
   if (pri && pri === sec) throw new Error(I18N.t('settings.err.sameLanguages'));
   const extraBefore = store.settings.extraLanguages;
+  const wantedBefore = store.settings.defaultWantedLanguages;
   if ('extraLanguages' in body) {
     const bad = L.parseLangList(body.extraLanguages).unknown;
     if (bad.length) throw new Error(I18N.t('settings.err.unknownLanguage', { code: bad.join(', ') }));
@@ -265,6 +266,15 @@ route('PUT', '/api/settings', async (req) => {
       if (!keep.length) Object.assign(p, { status: 'expired', note: I18N.t('search.note.nothingNow') });
     }
     syncLibrary(ctx).catch((e) => store.log('warn', e.message));
+  }
+  if (store.settings.defaultWantedLanguages !== wantedBefore) {
+    const inherited = new Set(Object.values(store.s.items).filter(it => !W.wantOverrideOf(store, it)).map(it => it.key));
+    for (const p of Object.values(store.s.proposals)) {
+      if (p.status === 'pending' && !ctx.inflight.has(p.id) && proposalKeys(p).some(k => inherited.has(k))) {
+        Object.assign(p, { status: 'expired', note: I18N.t('settings.languagesChanged'), updatedAt: new Date().toISOString() });
+      }
+    }
+    for (const key of inherited) store.s.items[key].lastSearchedAt = null;
   }
   store.save();
   store.log('info', I18N.t('server.settingsSaved'));
@@ -338,13 +348,13 @@ route('POST', '/api/items/:key/languages', async (req, { params }) => {
   const it = store.s.items[params.key];
   if (!it) throw Object.assign(new Error(I18N.t('err.itemNotFound')), { status: 404 });
   const { langs } = await readBody(req);
-  if (!Array.isArray(langs) || !langs.some((l) => L.WANT_LANGS.includes(l))) throw new Error(I18N.t('server.err.pickLanguage'));
+  if (langs !== null && (!Array.isArray(langs) || !langs.length || langs.some(l => !L.WANT_LANGS.includes(l)))) throw new Error(I18N.t('server.err.pickLanguage'));
   const want = W.setWant(store, it, langs);
   const affected = Object.values(store.s.items).filter((x) => x.key === it.key || (it.app === 'sonarr' && x.app === 'sonarr' && x.arrId === it.arrId));
   const keys = new Set(affected.map((x) => x.key));
   const note = I18N.t('server.note.wantChanged', { langs: L.wantLabel(want) });
   for (const p of Object.values(store.s.proposals)) {
-    if (p.status !== 'pending' || !proposalKeys(p).some((k) => keys.has(k))) continue;
+    if (p.status !== 'pending' || ctx.inflight.has(p.id) || !proposalKeys(p).some((k) => keys.has(k))) continue;
     // Balík více sérií se při dalším hledání najde znovu podle nových jazyků
     if (p.groupKey) Object.assign(p, { status: 'expired', note, updatedAt: new Date().toISOString() });
     else LC.prune(ctx, p, store.s.items[p.itemKey], { note: I18N.t('server.note.wantNothing', { note }) });
@@ -403,7 +413,7 @@ route('POST', '/api/items/:key/codec', async (req, { params }) => {
   const keys = new Set(affected.map((x) => x.key));
   const note = want ? I18N.t('server.note.codecChanged', { codec: C.wantCodecLabel(want) }) : I18N.t('server.note.codecOff');
   for (const p of Object.values(store.s.proposals)) {
-    if (p.status !== 'pending' || !proposalKeys(p).some((k) => keys.has(k))) continue;
+    if (p.status !== 'pending' || ctx.inflight.has(p.id) || !proposalKeys(p).some((k) => keys.has(k))) continue;
     if (p.groupKey) Object.assign(p, { status: 'expired', note, updatedAt: new Date().toISOString() });
     else LC.prune(ctx, p, store.s.items[p.itemKey], { note: I18N.t('server.note.wantNothing', { note }) });
   }

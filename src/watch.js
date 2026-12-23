@@ -71,17 +71,22 @@ function watchFirst(store, items) {
 
 // Hledané jazyky (null = výchozí CZ i EN). U seriálu pro celý seriál, i pro série, které teprve přibudou.
 const wantKey = (item) => (item.app === 'sonarr' ? `sonarr:${item.arrId}` : item.key);
-function wantOf(store, item) {
+function wantOverrideOf(store, item) {
   return (item && store.s?.wantLangs?.[wantKey(item)]) || null;
 }
 
+function wantOf(store, item) {
+  const override = wantOverrideOf(store, item);
+  if (override) return L.normWant(override);
+  return store.settings.defaultWantedLanguages === 'primary' ? ['pri'] : null;
+}
+
 function setWant(store, item, langs) {
-  const want = L.normWant(langs);
   store.s.wantLangs ??= {};
-  if (want) store.s.wantLangs[wantKey(item)] = want;
-  else delete store.s.wantLangs[wantKey(item)];
+  if (langs === null) delete store.s.wantLangs[wantKey(item)];
+  else store.s.wantLangs[wantKey(item)] = L.WANT_LANGS.filter(l => langs.includes(l));
   store.save();
-  return want;
+  return wantOf(store, item);
 }
 
 // Hledaný formát videa (null = neřešit, 'hevc' | 'av1'). Platí stejně jako hledané jazyky.
@@ -119,6 +124,16 @@ function autoAllowed(store, item, cand) {
     const ids = cand.parts.flatMap(p => p.episodeIds);
     if (!ids.every(Number.isInteger) || new Set(ids).size !== ids.length) return false;
   }
+  // The primary-only goal must not silently discard existing secondary audio.
+  // Non-merge releases can replace the whole file, unlike an audio merge.
+  const want = wantOf(store, item);
+  if (want?.length === 1 && want[0] === 'pri' && cand.kind !== 'merge') {
+    const cur = item.current || {};
+    const hasSecondary = cur.langs?.includes(L.secondary()) ||
+      L.tierSlots(cur.tier, item.origLang).includes('sec') ||
+      (cur.tierCounts || []).some((n, tier) => n > 0 && L.tierSlots(tier, item.origLang).includes('sec'));
+    if (hasSecondary && cand.sec !== true) return false;
+  }
   // Výměna za jinou verzi filmu kvůli dabingu (search.js cutMatchCandidates) – přijdeš o stávající střih
   if (cand.kind === 'cutmatch') return false;
   // Alternativní stopa v jazyce, který soubor už má: který překlad chce, vybírá vždy člověk
@@ -144,4 +159,4 @@ function autoAllowed(store, item, cand) {
   return true;
 }
 
-module.exports = { watchOf, setWatch, autoWatchNew, watchFirst, wantOf, setWant, codecOf, setCodec, recheckMs, autoAllowed };
+module.exports = { watchOf, setWatch, autoWatchNew, watchFirst, wantOf, wantOverrideOf, setWant, codecOf, setCodec, recheckMs, autoAllowed };
