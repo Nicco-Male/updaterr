@@ -1,10 +1,10 @@
-// Stažení schváleného kandidáta a hlídání jeho osudu:
-//  - torrent se nehýbe (stalled) → odebrat z klienta, zablokovat, zkusit dalšího kandidáta
-//  - Radarr/Sonarr odmítne import "není upgrade" (jejich pravidla neznají náš jazyk) → vynutit ruční import
-//  - po importu ověřit skutečné audio stopy z MediaInfo (release mohl o jazyku lhát)
+// Download the approved candidate and monitor its progress:
+//   - torrent makes no progress (stalled): remove from client, block it, try the next candidate
+//   - Radarr/Sonarr rejects import as "not an upgrade" (their rules do not recognize our language): force manual import
+//   - after import, verify actual audio tracks using MediaInfo (release may have misrepresented its language)
 //
-// Jedno stahování může mít víc torrentů (parts) – sada jednotlivých epizod. Balík více sérií je jeden torrent,
-// ale nahrazuje víc položek (itemKeys) a importují se z něj jen nahrazované série (seasons).
+// One download can contain multiple torrents (parts): a set of individual episodes. A multiple-season pack is one torrent
+// but replaces multiple items (itemKeys); import only the seasons being replaced (seasons).
 const L = require('./lang');
 const S = require('./seasons');
 const { newId } = require('./store');
@@ -15,13 +15,13 @@ const LC = require('./langcheck');
 const { t } = require('./i18n');
 const W = require('./watch');
 
-const FRESH_MS = 20 * 60e3;            // výsledky hledání starší než tohle před stažením ověříme znovu
+const FRESH_MS = 20 * 60e3;            // revalidate search results older than this before downloading
 const UPGRADE_REJECTION = /upgrade|cutoff|existing (movie |episode )?file|custom format/i;
-// Název souboru nejde rozparsovat (třeba překlep v roce) – film Radarr zná podle downloadId, chybí jen kvalita
+// Filename cannot be parsed (e.g. typo in year): Radarr knows the movie by downloadId, only quality is missing.
 const PARSE_REJECTION = /unable to parse/i;
 const VIDEO_EXT = /\.(mkv|mp4|m4v|avi|ts|m2ts|wmv|mov|mpe?g)$/i;
 const GONE = new Set(['failed', 'dismissed']);
-// Stav fronty Radarru/Sonarru, kdy torrent stát smí: čeká ve frontě qBittorrentu, je ručně zastavený, klient neodpovídá
+// Radarr/Sonarr queue states in which a torrent may legitimately be stopped: queued in qBittorrent, manually paused, or client unresponsive.
 const WAITING = /^(queued|paused|delay|downloadClientUnavailable)$/i;
 
 const norm = (s) => String(s || '').toLowerCase().replace(/[^a-z0-9]/g, '');
@@ -39,7 +39,7 @@ class Downloads {
 
   active() { return Object.values(this.ctx.store.s.downloads).filter((d) => d.active); }
 
-  // Záznamy z doby před sadami epizod mají jediný torrent přímo v sobě
+  // Records predating episode sets contain a single torrent directly.
   partsOf(d) {
     if (!d.parts) {
       d.parts = [{
@@ -51,14 +51,14 @@ class Downloads {
     return d.parts;
   }
 
-  // Release z návrhu je starý → znovu vyhledat, ověřit seedy a obnovit cache releasů v Radarru/Sonarru
+  // Proposal release is old: search again, verify seeds and refresh the Radarr/Sonarr release cache.
   async refreshCandidate(p, idx, cand, item, label) {
     const { store } = this.ctx;
     const st = store.settings;
     store.log('info', t('download.verifyingAlive', { label, title: cand.title }));
     store.countSearch();
     const searched = cand.searchSeason != null ? store.s.items[`sonarr:${item.arrId}:${cand.searchSeason}`] || item : item;
-    // čerstvě: jde o to ověřit seedy teď a obnovit cache releasů v Radarru/Sonarru
+    // fresh search: verify seed count now and refresh the Radarr/Sonarr release cache
     const releases = await fetchReleases(this.ctx, searched, { fresh: true });
     const find = (x) => releases.find((r) => r.guid === x.guid) || releases.find((r) => r.indexerId === x.indexerId && r.title === x.title);
     const dead = (r) => r.protocol !== 'usenet' && (Number(r.seeders) || 0) < st.minSeeders;
@@ -119,7 +119,7 @@ class Downloads {
     const client = this.client(item.app);
     let parts;
     if (cand.set) {
-      // Sada epizod: každá epizoda zvlášť; co se nepovede odeslat, jen zalogovat
+      // Episode set: submit each episode separately; just log failed submissions.
       parts = [];
       const errors = [];
       for (const part of cand.parts) {
@@ -133,7 +133,7 @@ class Downloads {
       if (!parts.length) throw new Error(t('download.setGrabNone', { error: errors[0] }));
       if (errors.length) store.log('warn', t('download.setGrabPartial', { label, count: errors.length, total: cand.parts.length, errors: errors.join('; ') }));
     } else if (multiSeason) {
-      // Sonarr balíky více sérií odmítá – stáhnout s ručně zadanými epizodami nahrazovaných sérií
+      // Sonarr rejects multiple-season packs: download with manually specified episodes of the seasons being replaced.
       const episodes = await client.get('/episode', { seriesId: item.arrId });
       const episodeIds = episodes.filter((e) => cand.targetSeasons.includes(e.seasonNumber)).map((e) => e.id);
       if (!episodeIds.length) throw new Error(t('download.noEpisodes'));
@@ -160,7 +160,7 @@ class Downloads {
       parts,
       grabbedAt: Date.now(),
       state: 'grabbed', active: true, auto,
-      first: Boolean(p.first), // první stažení nové položky (firstgrab.js) – žádný soubor se nenahrazuje
+      first: Boolean(p.first), // first download of a new item (firstgrab.js), no file is being replaced
       attempt: retryOf ? (retryOf.attempt || 1) + 1 : 1,
       retryOf: retryOf?.id || null,
       progress: 0,
@@ -170,7 +170,7 @@ class Downloads {
     p.grabbedIdx = idx;
     p.downloadId = d.id;
     p.updatedAt = new Date().toISOString();
-    // Balík více sérií nahrazuje i samostatné návrhy dotčených sérií
+    // Multiple-season pack supersedes individual proposals for the affected seasons as well.
     if (keys.length > 1) {
       for (const x of Object.values(store.s.proposals)) {
         if (x === p || x.status !== 'pending' || x.groupKey || !keys.includes(x.itemKey)) continue;
@@ -186,8 +186,8 @@ class Downloads {
       auto: d.first ? t('download.tag.first') : auto ? t('download.tag.auto') : '', retry: retryOf ? t('download.tag.retry', { attempt: d.attempt }) : '',
     }));
     store.save();
-    // Vlastní torrent poznat podle hashe (z historie Radarru/Sonarru), ať se nesplete s tím, co Radarr/Sonarr
-    // stáhl sám – jinak by se mohl převzít (a po importu smazat) cizí torrent téhož filmu
+    // Identify our own torrent by hash (from Radarr/Sonarr history) to avoid confusing it with one that Radarr/Sonarr
+    // downloaded itself; otherwise we might adopt (and delete after import) another torrent of the same movie.
     await this.ctx.firstGrab?.identify(d).catch(() => {});
     if (auto || retryOf) notify.download(d, 'grabbed').catch(() => {});
     return d;
@@ -197,7 +197,7 @@ class Downloads {
     const { store } = this.ctx;
     const d = store.s.downloads[id];
     if (!d || !d.active) throw new Error(t('err.downloadNotRunning'));
-    // Torrent, který ještě nebyl spárovaný s frontou, dohledat – jinak by ho Radarr/Sonarr dál stahoval a importoval
+    // Find a torrent not yet matched to the queue; otherwise Radarr/Sonarr would continue downloading and importing it.
     const parts = this.partsOf(d);
     if (parts.some((p) => !p.queueId && !GONE.has(p.state))) {
       const records = await this.client(d.app).queue();
@@ -229,9 +229,9 @@ class Downloads {
       for (const d of list) {
         try {
           queues[d.app] ??= await this.client(d.app).queue();
-          // První stažení: co mezitím stáhl sám Radarr/Sonarr, zrušit (a z fronty vyřadit, ať se nespáruje)
+          // First download: cancel anything Radarr/Sonarr downloaded itself in the meantime (and remove it from the queue to prevent a match).
           if (d.first) queues[d.app] = await this.ctx.firstGrab.cancelForeign(d, queues[d.app]);
-          if (d.active) await this.check(d, queues[d.app]); // mezitím zrušeno → nesahat
+          if (d.active) await this.check(d, queues[d.app]); // cancelled in the meantime: do not touch
 
         } catch (e) {
           this.ctx.store.log('warn', t('download.checkFailed', { label: d.label, error: e.message }));
@@ -243,8 +243,8 @@ class Downloads {
     }
   }
 
-  // Ve frontě Radarru/Sonarru je název torrentu (často jméno souboru), ne název releasu → párujeme přes
-  // info-hash (= downloadId u qBittorrentu), pak přes název, a nakonec přes film/seriál, pokud je jednoznačný.
+  // Radarr/Sonarr queue contains the torrent title (often a filename), not release title; match using
+  // info hash (= downloadId for qBittorrent), then title, finally movie/series if unambiguous.
   findInQueue(d, part, records) {
     const hashOf = (x) => String(x || '').toUpperCase();
     const hash = hashOf(part.downloadId || part.infoHash || (String(part.guid).match(/\b[0-9a-f]{40}\b/i) || [])[0]);
@@ -255,16 +255,16 @@ class Downloads {
     const same = records.filter((r) => (d.app === 'radarr' ? r.movieId === d.arrId : r.seriesId === d.arrId));
     const byTitle = same.find((r) => norm(r.title) === norm(part.title));
     if (byTitle) return byTitle;
-    if (d.parts?.length > 1) return null; // u sady epizod bez shody nehádat
-    // Hash známe (z hledání nebo z historie), ale ve frontě není → je to jiný torrent, nehádat
+    if (d.parts?.length > 1) return null; // for an episode set, do not guess if no match was found
+    // We know the hash (from search or history) but it is not in the queue: it is another torrent, so do not guess.
     if (hash) return null;
     const claimed = new Set(this.active().filter((x) => x.id !== d.id).flatMap((x) => this.partsOf(x).map((y) => hashOf(y.downloadId))).filter(Boolean));
     const free = [...new Map(same.filter((r) => !claimed.has(hashOf(r.downloadId))).map((r) => [r.downloadId, r])).values()];
-    // Odhad (jediný záznam filmu ve frontě) může být i stažení Radarru – označit, ať se jeho hash nepřevezme
+    // A guess (only queue entry for the movie) may be Radarr's own download; mark it so we do not adopt its hash.
     return free.length === 1 ? { ...free[0], guessed: true } : null;
   }
 
-  // Položky, jejichž soubory se od stažení změnily: { [itemKey]: nový stav }
+  // Items whose files changed since download: { [itemKey]: new state }
   async changedTargets(d) {
     const { store } = this.ctx;
     const prevBy = d.prevFileIdsByKey || { [d.itemKey]: d.prevFileIds };
@@ -283,7 +283,7 @@ class Downloads {
     const now = Date.now();
     const parts = this.partsOf(d);
     let inQueue = 0;
-    // Hash vlastního torrentu ještě neznáme (historie se zapisuje se zpožděním) → zkusit znovu
+    // Hash of our own torrent is not known yet (history is recorded with delay): try again.
     if (parts.some((x) => !GONE.has(x.state) && !x.downloadId && !x.infoHash)) await this.ctx.firstGrab?.identify(d).catch(() => {});
     if (!d.active) return;
 
@@ -292,10 +292,10 @@ class Downloads {
       const q = this.findInQueue(d, part, records);
       if (!q) {
         if (!part.seenInQueue && now - d.grabbedAt > 15 * 60e3) {
-          // Rychlé stažení mohlo proběhnout i s importem mezi dvěma koly – to dořeší souhrn níže
+          // A fast download and import may both have occurred between ticks; the summary below handles this.
           if (parts.length === 1 && Object.keys(await this.changedTargets(d)).length) continue;
-          // Fronta Radarru/Sonarru je prázdná i při výpadku qBittorrentu – to není chyba torrentu.
-          // Torrent v qBittorrentu je, jen ho Radarr/Sonarr ve frontě nespároval → dát mu čas (jako u „ztraceného“)
+          // Radarr/Sonarr queue is also empty during qBittorrent outages; that is not the torrent's fault.
+          // Torrent is in qBittorrent, just not matched in the Radarr/Sonarr queue: allow time (as for a "lost" torrent).
           const client = await this.clientState(d, [part]);
           if (client?.down || (client?.present && now - d.grabbedAt < 6 * 3600e3)) { d.message = client.message; continue; }
           if (await this.fail(d, t('download.neverAppeared'), part)) return;
@@ -307,26 +307,26 @@ class Downloads {
       part.lastSeenInQueue = now;
       part.queueId = q.id;
       if (q.guessed) {
-        part.guessed = true; // spárováno jen odhadem – hash nepřebírat (úklid by mohl smazat cizí torrent)
-        part.queueDownloadId = q.downloadId || null; // jen pro vynucený import tohohle záznamu fronty
+        part.guessed = true; // matched only by guess: do not adopt its hash (cleanup might delete someone else's torrent)
+        part.queueDownloadId = q.downloadId || null; // only for forced import of this queue entry
       } else part.downloadId = q.downloadId || part.downloadId;
       const size = Number(q.size) || 0;
       const left = Number(q.sizeleft) || 0;
-      // Velikost 0 = magnet ještě nemá metadata: nic se nestahuje, ale ani není staženo
+      // Size 0 = magnet metadata has not arrived: nothing is downloading, but it is not downloaded either.
       const noMeta = size <= 0;
-      // Metadata dorazila (nebo se změnil obsah) – výchozí bod pro pokrok měřit znovu od teď
+      // Metadata arrived (or content changed): reset progress baseline to now.
       if (!noMeta && part.size !== size) {
         part.lastSizeLeft = left;
         part.lastProgressAt = now;
       }
       part.size = size;
       part.progress = size ? Math.max(0, Math.min(1, 1 - left / size)) : 0;
-      // Výchozí bod posouvat jen při pokroku – jinak by pomalý torrent (pár kB/s) vypadal jako mrtvý
+      // Move baseline only when progress occurs; otherwise a slow torrent (a few kB/s) would look dead.
       if (!noMeta && (part.lastSizeLeft == null || left < part.lastSizeLeft - 5e6)) {
         part.lastProgressAt = now;
         part.lastSizeLeft = left;
       }
-      // Čeká ve frontě klienta, je ručně zastavený nebo klient nejede – to se za "žádný pokrok" nepočítá
+      // Queued in the client, manually stopped, or client unavailable: do not count as "no progress".
       if (WAITING.test(q.status || '')) part.lastProgressAt = now;
       part.queueState = q.trackedDownloadState || q.status;
       part.message = (q.statusMessages || []).flatMap((m) => m.messages || [m.title]).filter(Boolean).join(' · ') || q.errorMessage || '';
@@ -345,17 +345,17 @@ class Downloads {
         }
         continue;
       }
-      // Staženo – čeká se na import
+      // Downloaded, awaiting import.
       part.state = 'importing';
       part.completedAt ??= now;
       const blocked = /importBlocked|importPending|importFailed/i.test(q.trackedDownloadState || '') && q.trackedDownloadStatus !== 'ok';
       if (!blocked || now - part.completedAt <= 2 * 60e3) continue;
-      // Bez vynuceného importu se počítá od dokončení (jinak by blokovaný import visel navždy)
+      // Without forced import, count from completion; otherwise a blocked import could remain indefinitely.
       const blockedSince = part.forceImportAt || (!st.forceImport && part.completedAt);
       if (!blockedSince) {
         await this.forceImport(d, part);
       } else if (part.forceImportAt && now - part.forceImportAt > 5 * 60e3 && parts.length === 1 && Object.keys(await this.changedTargets(d)).length && !(await this.importRunning(d, part))) {
-        // Vynucený import proběhl, ve frontě visí jen zbytek (např. série z balíku, které nenahrazujeme)
+        // Forced import completed, only the remainder stays queued (e.g. seasons of a pack that we are not replacing).
         await this.dismiss(d, part, t('download.importedRest'));
       } else if (now - blockedSince > 15 * 60e3) {
         part.state = 'blocked';
@@ -365,14 +365,14 @@ class Downloads {
           store.log('warn', t('download.stillBlocked', { label: d.label, message: part.message }));
           notify.download(d, 'blocked').catch(() => {});
         }
-        // Občas zkusit znovu – soubor mohl někdo přejmenovat nebo se změnila pravidla importu
+        // Retry occasionally: file may have been renamed or import rules changed.
         if (st.forceImport && part.forceImportAt && now - part.forceImportAt > 6 * 3600e3) await this.forceImport(d, part);
       }
       if (part.state === 'dismissed') inQueue--;
     }
 
-    if (!d.active) return; // selhalo nebo zrušeno během kontroly
-    // Souhrn za všechny torrenty
+    if (!d.active) return; // failed or cancelled during check
+    // Summary across all torrents
     const alive = parts.filter((x) => x.state !== 'failed');
     d.progress = alive.length ? alive.reduce((a, x) => a + (x.state === 'dismissed' ? 1 : x.progress || 0), 0) / alive.length : 0;
     d.size = alive.reduce((a, x) => a + (x.size || 0), 0);
@@ -389,12 +389,12 @@ class Downloads {
     }
     if (inQueue > 0) return;
 
-    // Ve frontě nic není → buď naimportováno, nebo se ztratilo
+    // Nothing in the queue: either imported or lost.
     const changed = await this.changedTargets(d);
     if (!d.active) return;
     const keys = Object.keys(changed);
     if (keys.length) {
-      // MediaInfo se po importu chvíli počítá
+      // MediaInfo takes a while to calculate after import.
       d.importSeenAt ??= now;
       if (keys.some((k) => !changed[k].mediaInfoKnown) && now - d.importSeenAt < 15 * 60e3) return;
       for (const k of keys) {
@@ -414,9 +414,9 @@ class Downloads {
       };
       d.message = parts.some((x) => x.forceImportAt) ? t('download.forcedImported', { app: d.app === 'radarr' ? 'Radarr' : 'Sonarr' }) : '';
       const warnings = [];
-      // Verze k dabingu (cutmatch): release sám slibuje jen jazyk obrazu, druhý jazyk přidá až navazující sloučení
+      // Dubbing version (cutmatch): release itself promises only the video's language; a subsequent merge adds the second language.
       const promised = d.candidate.baseTier ?? d.candidate.tier;
-      // Než release obviníme ze lži: možná jen nový soubor má chybně označené stopy → ověřit poslechem
+      // Before blaming the release, the new file may just have mislabeled tracks: verify by listening.
       if (d.result.tier < promised && keys.some((k) => LC.needsCheck(this.ctx, store.s.items[k]))) {
         for (const k of keys) {
           try { await LC.verify(this.ctx, store.s.items[k], { reason: t('download.reason.afterDownload') }); } catch (e) { store.log('warn', t('download.langCheckFailed', { label: d.label, error: e.message })); }
@@ -424,13 +424,13 @@ class Downloads {
         const now2 = keys.map((k) => store.s.items[k].current);
         d.result = { ...d.result, tier: Math.min(...now2.map((c) => c.tier)), audio: uniqJoin(now2.map((c) => c.audio)) };
       }
-      // Spárováno jen odhadem → naimportovat mohl i Radarr/Sonarr něco svého; release za to neblokovat
+      // Matched only by guess: Radarr/Sonarr may have imported a file of its own, so do not block the release for that.
       const guessed = parts.some((x) => x.guessed && !x.downloadId);
       if (d.result.tier < promised) {
         warnings.push(t('download.warn.lied', { promised: L.tierLabel(promised), got: L.tierLabel(d.result.tier), audio: d.result.audio }) + (guessed ? t('download.warn.liedGuessed') : ''));
         if (!guessed) store.s.ignoredGuids[d.guid] = now;
       }
-      // Upgrade kvůli formátu videa: release o kodeku lhal (v názvu x265, soubor H.264)
+      // Video format upgrade: release lied about its codec (x265 in title, H.264 file).
       if (d.candidate.kind === 'codec' && d.result.vcodec != null && d.candidate.vcodec != null && d.result.vcodec < d.candidate.vcodec) {
         warnings.push(t('download.warn.codecLied', { promised: d.candidate.vcodecName, got: d.result.vcodecName }));
         store.s.ignoredGuids[d.guid] = now;
@@ -453,7 +453,7 @@ class Downloads {
         for (const it of W.watchFirst(store, firstItems)) {
           store.log('info', t(it.watch?.auto || store.s.watchSeries?.[it.arrId]?.auto ? 'download.firstWatchAuto' : 'download.firstWatch', { what: it.app === 'sonarr' ? it.title : itemLabel(it) }));
         }
-        // Série, které z balíku zůstaly bez souboru, vrátit Sonarru
+        // Return seasons from the pack that still have no file to Sonarr.
         await this.ctx.firstGrab.giveUp(d, t('download.giveUp.notInPack'), { keepProposal: true });
       }
       if (d.candidate.kind === 'cutmatch') await this.chainMerge(d);
@@ -462,8 +462,8 @@ class Downloads {
     }
     const lastSeen = Math.max(0, ...parts.map((x) => x.lastSeenInQueue || 0));
     if (lastSeen && now - lastSeen > 30 * 60e3) {
-      // Než stahování odepíšeme: zeptat se qBittorrentu přímo. Když neodpovídá, Radarr/Sonarr ho ve frontě
-      // nevidí, ale torrent je pořád v něm – počkat. Když torrent v qBittorrentu je, dát Radarru/Sonarru čas.
+      // Before giving up on a download, ask qBittorrent directly. If it is unresponsive, Radarr/Sonarr cannot see it
+      // in the queue even though the torrent is still there; wait. If present in qBittorrent, give Radarr/Sonarr time.
       const client = await this.clientState(d, parts);
       if (client?.down || (client?.present && now - lastSeen < 6 * 3600e3)) {
         d.message = client.message;
@@ -480,8 +480,8 @@ class Downloads {
     }
   }
 
-  // Verze k dabingu (search.js cutMatchCandidates): nový soubor je naimportovaný → rovnou do něj přidat zvuk
-  // z donoru, který byl součástí schváleného návrhu. Když donor mezitím zmizel, vezme se jiný stejné verze.
+  // Dubbing version (search.js cutMatchCandidates): new file has been imported, so immediately add audio
+  // from the approved proposal's donor. If that donor disappeared, use another donor of the same version.
   async chainMerge(d) {
     const { store } = this.ctx;
     const item = store.s.items[d.itemKey];
@@ -494,7 +494,7 @@ class Downloads {
         store.log('info', t('download.chain.hasAudio', { label: d.label, lang: need }));
         return;
       }
-      // Donor neprošel sloučením se starým souborem kvůli délce (jiný střih) – k novému souboru to neplatí
+      // Donor failed merging with old file because of duration (different cut), which does not apply to new file.
       const bad = badDonorOf(store, item.key, donor);
       if (bad && badDonorCode(bad) === 'length') delete store.s.badDonors[bad.id];
       const res = await searchItem(this.ctx, item, { reason: t('download.chain.reason'), silent: true });
@@ -513,8 +513,8 @@ class Downloads {
     store.save();
   }
 
-  // První stažení balíku selhalo a náhrada pokrývá jen část sérií: zbylé vrátit prvnímu stažení
-  // (firstgrab.js je předá Sonarru) – jinak by na ně čekalo stahování, které už neběží
+  // First download of a pack failed and replacement covers only some seasons: return the others to first download
+  // (firstgrab.js hands them to Sonarr); otherwise they would wait for a download that is no longer running.
   async returnUncovered(d, replacement, reason) {
     const covered = new Set(replacement.itemKeys || [replacement.itemKey]);
     const rest = (d.itemKeys || [d.itemKey]).filter((k) => !covered.has(k));
@@ -522,8 +522,8 @@ class Downloads {
     return rest;
   }
 
-  // Stav torrentů stahování přímo v qBittorrentu: null = nejde ověřit (není nastavený),
-  // { down } = neodpovídá, { present } = aspoň jeden torrent tam pořád je
+  // Download torrent status directly in qBittorrent: null = cannot check (not configured),
+  //  { down } = not responding, { present } = at least one torrent still exists.
   async clientState(d, parts) {
     const q = this.ctx.qbit;
     if (!q?.enabled || d.candidate?.protocol === 'usenet') return null;
@@ -542,19 +542,19 @@ class Downloads {
     }
   }
 
-  // Vynucený import ještě běží (první epizoda už je v knihovně, další se kopírují) – dokud neskončí, torrent
-  // nepouštět: po "hotovo" by ho úklid smazal i se soubory, které se ještě nenaimportovaly
+  // Forced import still running (first episode in library, others still copying). Do not release torrent until
+  // it finishes: after completion cleanup would delete it along with files not yet imported.
   async importRunning(d, part) {
     if (part.forceImportCmd == null) return false;
     try {
       const cmd = await this.client(d.app).get(`/command/${part.forceImportCmd}`);
       return ['queued', 'started'].includes(cmd?.status);
     } catch {
-      return false; // příkaz už Radarr/Sonarr zapomněl (restart) – doběhl
+      return false; // Radarr/Sonarr has forgotten the command (restart): it finished
     }
   }
 
-  // Přestat sledovat ve frontě Radarru/Sonarru, torrent nechat v klientovi
+  // Stop monitoring in Radarr/Sonarr queue, but retain torrent in the client.
   async dismiss(d, part, why) {
     const { store } = this.ctx;
     try {
@@ -579,10 +579,10 @@ class Downloads {
       if (rs.length && !rs.every((r) => UPGRADE_REJECTION.test(r) || (unparsed(f) && PARSE_REJECTION.test(r)))) return false;
       if (d.app === 'radarr') return f.movie?.id === d.arrId && (!unparsed(f) || VIDEO_EXT.test(f.path));
       if (f.series?.id !== d.arrId || !f.episodes?.length) return false;
-      // z balíku více sérií jen série, které nahrazujeme
+      // from a multi-season pack, only the seasons we are replacing
       return !d.seasons || f.episodes.every((e) => d.seasons.includes(e.seasonNumber));
     });
-    // U nerozparsovaného názvu nepoznáme ani ukázku (sample) – film je jen ten největší soubor
+    // If filename cannot be parsed, sample cannot be recognized either: only the largest file is the movie.
     if (usable.some(unparsed)) usable = [usable.reduce((a, f) => ((f.size || 0) > (a.size || 0) ? f : a))];
     if (!usable.length) {
       if (Object.keys(await this.changedTargets(d)).length) {
@@ -602,7 +602,7 @@ class Downloads {
       return;
     }
     const files = usable.map((f) => {
-      // Kvalitu/jazyky, které Radarr z názvu nevyčetl, doplnit podle stahovaného release
+      // Fill in quality/languages Radarr could not infer from the filename using the downloaded release.
       const quality = f.quality?.quality ? f.quality : d.candidate?.arr?.quality;
       const languages = f.languages?.length ? f.languages : d.candidate?.arr?.languages || [];
       const base = { path: f.path, quality, languages, releaseGroup: f.releaseGroup, downloadId, indexerFlags: f.indexerFlags || 0 };
@@ -618,11 +618,11 @@ class Downloads {
     }));
   }
 
-  // Selhání torrentu. U sady epizod se zablokuje jen ten jeden a zbytek běží dál (vrací false);
-  // jinak skončí celé stahování (vrací true) a případně se stáhne další kandidát.
+  // Torrent failure. For an episode set, block only that torrent and leave the rest running (returns false);
+  // otherwise finish the entire download (returns true) and optionally download the next candidate.
   async fail(d, reason, part) {
     const { store, notify } = this.ctx;
-    if (!d.active) return true; // mezitím zrušeno – neblokovat release ani nestahovat náhradu
+    if (!d.active) return true; // cancelled in the meantime: do not block the release or download a replacement
     const st = store.settings;
     const parts = this.partsOf(d);
     part ??= parts[0];
@@ -652,7 +652,7 @@ class Downloads {
         if (next) {
           const r = await this.ctx.grab(next.id, 0, { retryOf: d });
           d.replacedBy = r.id;
-          // Původní návrh by jinak navždy visel jako „stahuje se“ (a nešel by odmítnout)
+          // Otherwise original proposal would remain "downloading" forever (and could not be rejected).
           const old = store.s.proposals[d.proposalId];
           if (old && old.id !== next.id && old.downloadId === d.id && old.status === 'grabbed') {
             Object.assign(old, { status: 'expired', note: `nahrazeno: ${reason}`, updatedAt: new Date().toISOString() });
