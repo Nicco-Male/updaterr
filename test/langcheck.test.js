@@ -3,7 +3,7 @@ const assert = require('node:assert');
 const L = require('../src/lang');
 const { applyLangCheck } = require('../src/langcheck');
 
-// Položka ověřená poslechem (stopa "eng", slyšet čeština) při hledané češtině
+// Item verified by listening (track tagged "eng", Czech is audible) with Czech as the wanted language.
 const heardItem = () => ({
   key: 'radarr:1', origLang: 'cs',
   current: { tier: 1, audio: 'eng', fileIds: [7] },
@@ -14,12 +14,12 @@ test('poslech: úroveň se počítá podle aktuálních jazyků, ne podle ulože
   try {
     L.configure({ primary: 'cs', secondary: 'en' });
     assert.strictEqual(applyLangCheck(heardItem()).current.tier, 3, 'český film s českou řečí = cíl');
-    // Po změně hledaného jazyka na němčinu je to soubor bez hledaných jazyků
+    // After changing the wanted language to German, the file has none of the wanted languages.
     L.configure({ primary: 'de', secondary: 'en' });
     const it = applyLangCheck(heardItem());
     assert.strictEqual(it.current.tier, 0);
     assert.strictEqual(it.current.audioSource, 'poslech');
-    // Starý záznam bez stop – zůstane uložená úroveň
+    // Old entry without tracks → stored score remains.
     const old = heardItem();
     delete old.langCheck.files;
     assert.strictEqual(applyLangCheck(old).current.tier, 3);

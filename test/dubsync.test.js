@@ -1,6 +1,6 @@
 const test = require('node:test');
 const assert = require('node:assert');
-require('../src/i18n').setLocale('cs'); // testy ověřují české texty
+require('../src/i18n').setLocale('cs'); // tests assert Czech messages
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
@@ -37,7 +37,7 @@ test('canStopEarly – skončí, až když je výsledek jistý', () => {
   assert.strictEqual(A.canStopEarly([anchor(1, -340), anchor(2, -330), anchor(3, -350), anchor(4, -320), anchor(5, -335)], o), true);
   assert.strictEqual(A.canStopEarly([anchor(1, -340), anchor(2, -330), anchor(3, -350), anchor(4, -320), anchor(5, 400)], o), false, 'odlehlé místo → měřit dál');
   assert.strictEqual(A.canStopEarly([anchor(1, 0, 2), anchor(2, 0, 3), anchor(3, 0, 1), anchor(4, 0, 4)], o), true, 'už nemůže vyjít');
-  // Bez nadpoloviční většiny by zbylá místa mohla posunout medián → nikdy předčasně „ok“
+  // Without a majority, remaining samples could shift the median: never report ok prematurely
   assert.strictEqual(A.canStopEarly([anchor(1, 0), anchor(2, 0), anchor(3, 0), anchor(4, 0)], { ...o, minValid: 4 }), false);
 });
 
@@ -89,7 +89,7 @@ test('syncable – jen CZ i EN ověřené ze stop; české dílo jen s CZ se nem
   assert.strictEqual(syncable(it('cze')), false, 'origLang cz → tier 3 i bez EN');
   assert.strictEqual(syncable(it('cze/eng', { audioSource: 'nazev' })), false);
   assert.strictEqual(syncable(it('cze/eng', { tier: 2 })), false);
-  // Epizoda bez EN v jinak dvojjazyčné sérii se do souhrnu nepočítá
+  // Episode without EN in an otherwise dual-language season is excluded from summary
   const s = syncSummary({ current: { fileIds: [1, 2] }, syncCheck: { files: { 1: { at: 'a', ok: true, offsetMs: 20, matched: '5/5' }, 2: { at: 'b', ok: false, skipped: true } } } });
   assert.deepStrictEqual([s.ok, s.checked, s.total, s.warn], [true, 1, 1, false]);
 });
@@ -109,7 +109,7 @@ test('describeOffset – záporná korekce = dabing se zpožďuje', () => {
   assert.strictEqual(describeOffset(120), '120 ms (předbíhá)');
 });
 
-// --- DubSync s podvrženým Radarrem a nástroji (bez skutečných souborů v knihovně) -------------------
+// --- DubSync with mocked Radarr and tools (no actual library files) ---
 
 function mkCtx(dir, { movieFile, settings = {} } = {}) {
   const logs = [];
@@ -192,7 +192,7 @@ test('kontrola na pozadí – uloží syncCheck k položce, varuje a dodrží pa
     assert.ok(logs.some((l) => l.level === 'warn' && /CZ dabing posunutý o 337 ms \(zpožďuje se\)/.test(l.msg)));
     assert.strictEqual(sync.summary(item).warn, true);
 
-    // Hotovo → další tick nic neměří; „Změřit znovu“ změří hned i přes pauzu a vypnutou kontrolu
+    // Done: next tick measures nothing; Measure again runs immediately even during pause or disabled checks
     ctx.store.settings.syncCheckEnabled = false;
     await sync.tick();
     assert.strictEqual(calls.length, 1);
@@ -254,10 +254,10 @@ test('oprava – změří, posune CZ přes mkvmerge --sync, ověří, zazálohuj
     const r = j.results[0];
     assert.deepStrictEqual([r.offsetMs, r.verifyMs, r.verifyMatched], [-340, 3, '6/6']);
 
-    // Záloha = hardlink originálu ve stagingDir/backup/<id>
+    // Backup = hardlink to original in stagingDir/backup/<id>
     const backup = path.join(ctx.store.settings.stagingDir, 'backup', j.id, path.basename(file));
     assert.strictEqual(fs.statSync(backup).ino, fs.statSync(file).ino);
-    // Import přes Radarr ManualImport, knihovní soubor zatím netknutý
+    // Import via Radarr ManualImport; library file untouched so far
     assert.strictEqual(commands.length, 1);
     assert.strictEqual(commands[0].name, 'ManualImport');
     assert.strictEqual(commands[0].importMode, 'move');
@@ -266,7 +266,7 @@ test('oprava – změří, posune CZ přes mkvmerge --sync, ověří, zazálohuj
     assert.strictEqual(commands[0].files[0].quality.quality.name, 'WEBDL-2160p');
     assert.strictEqual(fs.readFileSync(file, 'utf8'), 'original');
 
-    // Radarr soubor vyměnil → hotovo, k novému souboru se uloží ověřené měření
+    // Radarr replaced file: complete and persist verification for new file
     fs.unlinkSync(file);
     fs.renameSync(r.out, file);
     ctx.radarr.movieFile = { ...movieFile, id: 950 };
@@ -283,7 +283,7 @@ test('oprava – změří, posune CZ přes mkvmerge --sync, ověří, zazálohuj
   fs.rmSync(dir, { recursive: true, force: true });
 });
 
-// Poslech: stopa označená „eng“ je ve skutečnosti ruská (jistě), druhá je jen nejistá (blízký jazyk)
+// Listening: eng-tagged track is actually Russian (certain), second track uncertain (similar language)
 const heardRu = (extra = {}) => ({
   fileIds: [899], at: new Date().toISOString(), corrected: true, tier: 1, audio: 'cze/rus', sampled: 1,
   files: [{ id: 899, name: 'x.mkv', tier: 1, tracks: [
@@ -313,10 +313,10 @@ test('značky jazyka – mkvmerge --language jen u špatné stopy, ověření, z
   await withAudioMocks({
     probe: async (f) => {
       const p = probeOf(f);
-      if (f !== file) p.audio[1].lang = 'ru'; // výsledek má opravenou značku
+      if (f !== file) p.audio[1].lang = 'ru'; // output has corrected tag
       return p;
     },
-    checkSync: async () => ({ ok: true, offsetMs: 0, matched: '5/5' }), // jen přeměření nového souboru na pozadí
+    checkSync: async () => ({ ok: true, offsetMs: 0, matched: '5/5' }), // only remeasure new file in the background
     run: async (cmd, args) => {
       assert.strictEqual(cmd, 'mkvmerge');
       if (args[0] === '-J') return JSON.stringify({ tracks: [{ id: 0, type: 'video' }, { id: 1, type: 'audio' }, { id: 2, type: 'audio' }, { id: 3, type: 'subtitles' }] });
@@ -356,7 +356,7 @@ test('značky jazyka – výsledek s jinou značkou, než má být, se neimportu
   item.langCheck = heardRu();
   const sync = new DubSync(ctx);
   await withAudioMocks({
-    probe: async (f) => probeOf(f), // značka se „nezapsala“
+    probe: async (f) => probeOf(f), // tag was not written
     run: async (cmd, args) => { if (args[0] === '-J') return JSON.stringify({ tracks: [{ id: 1, type: 'audio' }, { id: 2, type: 'audio' }] }); fs.writeFileSync(args[1], 'x'); return ''; },
   }, async () => {
     const j = sync.startLangFix(item.key);
@@ -479,7 +479,7 @@ test('oprava – bez stagingu pro aplikaci položky se nezaloží (relativní sl
   ctx.store.settings.stagingDirRadarr = path.join(dir, 'movie-staging');
   const j = sync.start(item.key);
   assert.strictEqual(path.dirname(j.dir), path.join(dir, 'movie-staging'));
-  delete ctx.store.s.syncFixes[j.id]; // úlohu nespouštět
+  delete ctx.store.s.syncFixes[j.id]; // do not run job
   fs.rmSync(dir, { recursive: true, force: true });
 });
 
@@ -492,12 +492,12 @@ test('hromadná oprava – založí jen posunuté a volné položky, ostatní p�
     ctx.store.s.items[key] = it;
     return it;
   };
-  mk('radarr:46', -20);  // sedí
-  mk('radarr:47', 150);  // posunutý, ale už se opravuje
-  mk('radarr:48', 210);  // posunutý, nepatří do výběru
+  mk('radarr:46', -20);  // aligned
+  mk('radarr:47', 150);  // offset, but already being fixed
+  mk('radarr:48', 210);  // offset, not selected
   ctx.store.s.syncFixes.x = { id: 'x', active: true, state: 'importing', itemKey: 'radarr:47' };
   const sync = new DubSync(ctx);
-  sync.tick = async () => {}; // zpracování se tu netestuje
+  sync.tick = async () => {}; // processing is not tested here
   const r = sync.startAll(['radarr:45', 'radarr:46', 'radarr:47', 'radarr:nic']);
   assert.deepStrictEqual(r.started.map((j) => j.itemKey), ['radarr:45']);
   assert.deepStrictEqual(r.skipped.map((s) => s.key), ['radarr:47']);
@@ -506,7 +506,7 @@ test('hromadná oprava – založí jen posunuté a volné položky, ostatní p�
   fs.rmSync(dir, { recursive: true, force: true });
 });
 
-// --- Skutečné měření přes ffmpeg na syntetickém souboru (posun známý předem) -------------------------
+// --- Actual measurement via ffmpeg on a synthetic file (known shift) ---
 
 function hasTool(t) {
   try { execFileSync(t, ['-version'], { stdio: 'ignore' }); return true; } catch { return false; }
@@ -525,7 +525,7 @@ test('checkSync – CZ stopa zpožděná o 250 ms ve stejném souboru (ffmpeg)',
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'updaterr-sync-'));
   const rate = 8000;
   const secs = 240;
-  // „Ruchy“: náhodné krátké zvuky (deterministický generátor), dabing = totéž o 250 ms později
+  // "Sounds": random short sounds (deterministic generator); dubbed track is identical but delayed by 250 ms
   let seed = 7;
   const rnd = () => ((seed = (seed * 1103515245 + 12345) % 2147483648) / 2147483648);
   const en = new Float32Array(rate * secs);
@@ -552,7 +552,7 @@ test('checkSync – CZ stopa zpožděná o 250 ms ve stejném souboru (ffmpeg)',
   assert.strictEqual(r.ok, true, r.reason);
   assert.ok(Math.abs(r.offsetMs + 250) <= 10, `naměřeno ${r.offsetMs} ms`);
   assert.ok(r.anchors.length < 8, 'předčasné ukončení ušetřilo čtení');
-  // Stejné stopy proti sobě → nula
+  // Identical tracks against each other: zero
   const z = await A.checkSync(T(tr.ref), T(tr.ref), { maxOffsetSec: 10, segmentSec: 20 });
   assert.strictEqual(z.offsetMs, 0);
   fs.rmSync(dir, { recursive: true, force: true });

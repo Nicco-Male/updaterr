@@ -651,7 +651,7 @@
   "settings.field.autoGrab.help": "applies to the whole library – watched items always download automatically",
   "settings.field.autoGrab.opt.off": "Always ask",
   "settings.field.autoGrab.opt.off.help": "you approve every upgrade in Proposals",
-  "settings.field.autoGrab.opt.target": "Only confident {p} + {s}",
+  "settings.field.autoGrab.opt.target": "Only confident matches for wanted languages",
   "settings.field.autoGrab.opt.target.help": "downloads only the target version with a verified language",
   "settings.field.autoGrab.opt.any": "Every confident upgrade",
   "settings.field.autoGrab.opt.any.help": "partial improvements too, e.g. {s} → {p}",
@@ -1001,6 +1001,8 @@
   "settings.field.firstGrabCancelArr.label": "Cancel their download",
   "settings.field.firstGrabCancelArr.help": "when they manage to grab a different release first (search after adding, RSS) than Updaterr picked · the same release is left to them",
   "settings.field.firstGrabFallback.label": "Nothing suitable → Radarr/Sonarr searches",
+  "settings.field.firstGrabComplete.label": "Add the missing language right after the download",
+  "settings.field.firstGrabComplete.help": "when no release has both languages, the one with the best video is downloaded and the other language is searched for at once and added as an audio track without asking · needs track merging · for 14 days after the download",
   "settings.field.firstGrabFallback.help": "when Updaterr finds nothing or all attempts fail, it starts their search · from then on only upgrades",
   "settings.field.mergeCredit.label": "Credit in the added track's name",
   "settings.field.mergeCredit.help": "the player shows e.g. “{name} (By: Updaterr)” · applies to newly merged files",
@@ -1026,5 +1028,13 @@
   "trunc.text": "Damaged file – {file} of {runtime} min",
   "trunc.title": "The file is much shorter than the film (truncated or damaged). No audio is added to it; a whole-file replacement is offered – always only after approval.",
   "activity.part.skipped": "skipped – {reason}",
-  "activity.part.altSource": " · fallback source{indexer} – before: {list}"
+  "activity.part.altSource": " · fallback source{indexer} – before: {list}",
+  "want.default.label": "Use default",
+  "want.default.help": "Use the library-wide language goal",
+  "settings.field.defaultWantedLanguages.label": "Default wanted languages",
+  "settings.field.defaultWantedLanguages.help": "Applies to all titles without their own language selection, including new titles.",
+  "settings.field.defaultWantedLanguages.both": "Primary + secondary",
+  "settings.field.defaultWantedLanguages.both.help": "Look for both configured languages",
+  "settings.field.defaultWantedLanguages.primary": "Primary only",
+  "settings.field.defaultWantedLanguages.primary.help": "Do not search solely for missing secondary audio; keep existing audio tracks"
 }

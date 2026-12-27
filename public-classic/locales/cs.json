@@ -593,7 +593,7 @@
   "settings.field.autoGrab.help": "platí pro celou knihovnu – hlídané položky se stahují samy vždy",
   "settings.field.autoGrab.opt.off": "Vždy se ptát",
   "settings.field.autoGrab.opt.off.help": "každý upgrade schválíš v Návrzích",
-  "settings.field.autoGrab.opt.target": "Jen jisté {p} + {s}",
+  "settings.field.autoGrab.opt.target": "Jen jisté shody hledaných jazyků",
   "settings.field.autoGrab.opt.target.help": "sám stáhne jen cílovou verzi s ověřeným jazykem",
   "settings.field.autoGrab.opt.any": "Každý jistý upgrade",
   "settings.field.autoGrab.opt.any.help": "i dílčí zlepšení, třeba {s} → {p}",
@@ -970,5 +970,13 @@
   "trunc.text": "Poškozený soubor – {file} z {runtime} min",
   "trunc.title": "Soubor je mnohem kratší než film (useknutý nebo poškozený). Zvuk se k němu nepřidává, nabízí se náhrada celým souborem – vždy až po schválení.",
   "activity.part.skipped": "vynecháno – {reason}",
-  "activity.part.altSource": " · záložní zdroj{indexer} – předtím {list}"
+  "activity.part.altSource": " · záložní zdroj{indexer} – předtím {list}",
+  "want.default.label": "Použít výchozí",
+  "want.default.help": "Použít jazykový cíl knihovny",
+  "settings.field.defaultWantedLanguages.label": "Výchozí hledané jazyky",
+  "settings.field.defaultWantedLanguages.help": "Platí pro všechny tituly bez vlastního výběru jazyků, včetně nových.",
+  "settings.field.defaultWantedLanguages.both": "Primární + druhý",
+  "settings.field.defaultWantedLanguages.both.help": "Hledat oba nastavené jazyky",
+  "settings.field.defaultWantedLanguages.primary": "Pouze primární",
+  "settings.field.defaultWantedLanguages.primary.help": "Nehledat jen chybějící druhý jazyk; zachovat stávající zvukové stopy"
 }

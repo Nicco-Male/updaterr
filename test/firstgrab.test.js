@@ -1,6 +1,6 @@
 const test = require('node:test');
 const assert = require('node:assert');
-require('../src/i18n').setLocale('cs'); // testy ověřují české texty
+require('../src/i18n').setLocale('cs'); // Tests verify Czech text.
 const { FirstGrab, missingMovies, missingSeasons, detectNew, evaluateFirst } = require('../src/firstgrab');
 const { attachJobs } = require('../src/jobs');
 const { Downloads } = require('../src/downloads');
@@ -36,9 +36,9 @@ test('první průchod si jen zapamatuje, co chybí; nové až potom', () => {
   assert.deepStrictEqual(detectNew(fg, 'radarr', missingMovies([movie(1)]), items), []);
   const fresh = detectNew(fg, 'radarr', missingMovies([movie(1), movie(2)]), items);
   assert.deepStrictEqual(fresh.map((x) => x.key), ['radarr:2']);
-  // Pořád chybí → podruhé už ne
+  // Still missing → not a second time.
   assert.deepStrictEqual(detectNew(fg, 'radarr', missingMovies([movie(1), movie(2)]), items), []);
-  // Stažený zmizí z paměti; když zase chybí (smazaný soubor) a v knihovně byl, nestahuje se
+  // Downloaded item leaves the cache; if missing again (deleted file) and previously in the library, do not download it.
   detectNew(fg, 'radarr', missingMovies([movie(1)]), items);
   assert.ok(!fg.known['radarr:2']);
   items['radarr:2'] = { key: 'radarr:2', current: { tier: 3 } };
@@ -116,7 +116,7 @@ test('nový film: Updaterr stáhne svůj výběr a zruší, co mezitím stáhl R
   assert.strictEqual(d.parts[0].downloadId, 'OURS', 'vlastní torrent poznaný podle historie');
   assert.deepStrictEqual(removed, [{ id: 10, blocklist: false, removeFromClient: true }]);
   assert.deepStrictEqual(d.cancelledForeign, ['Film.2026.1080p.WEB-DL']);
-  // Vlastní stažení ve frontě se nikdy neruší
+  // Our own download in the queue is never cancelled.
   assert.strictEqual(queue.length, 0, 'cizí stažení je z fronty pryč');
   queue.push({ id: 11, movieId: 1, downloadId: 'OURS', title: 'jiny nazev torrentu', size: 4e9, sizeleft: 4e9 });
   const left = await ctx.firstGrab.cancelForeign(d, queue);
@@ -174,7 +174,7 @@ test('mrtvý torrent prvního stažení → další kandidát, nakonec hledání
   assert.ok(d2?.first, 'náhrada je taky první stažení');
   assert.strictEqual(d2.title, 'Film.2026.1080p.WEB-DL');
   assert.ok(store.s.items['radarr:1']?.missing);
-  // Druhý pokus taky selže → limit pokusů → Radarr převezme
+  // Second attempt fails too → retry limit → Radarr takes over.
   queue.splice(0, queue.length, { id: 21, movieId: 1, downloadId: 'OURS', title: 'x', size: 4e9, sizeleft: 4e9, status: 'failed' });
   d2.parts[0].downloadId = 'OURS';
   await ctx.downloads.tick();

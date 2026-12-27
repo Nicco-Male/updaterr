@@ -1,9 +1,9 @@
-// Odpovědi HTTP API: JSON s kompresí a ETagem, kandidáti bez tajných odkazů
+// HTTP API responses: JSON with compression and ETag, candidates without secret links.
 const zlib = require('node:zlib');
 const crypto = require('node:crypto');
 
-// JSON se komprimuje (gzip, ~5× menší) a dostává ETag: web se ptá každých pár sekund a nezměněná data
-// (304) se pak neposílají vůbec – Návrhy mají i přes 2 MB.
+// JSON is compressed (gzip, ~5× smaller) and gets an ETag: the web UI polls every few seconds and unchanged data
+// (304) is not sent at all – proposals can exceed 2 MB.
 function send(res, code, data) {
   const json = typeof data !== 'string';
   const body = Buffer.from(json ? JSON.stringify(data) : data);
@@ -27,12 +27,12 @@ function send(res, code, data) {
   });
 }
 
-// Kandidát pro web: bez odkazů ke stažení (obsahují API klíč Prowlarru) a interních dat Radarru/Sonarru
+// Candidate for web UI: no download links (contain Prowlarr API key) or internal Radarr/Sonarr data.
 const publicCand = (c) => c && { ...c, downloadUrl: undefined, magnetUrl: undefined, arr: undefined, arrRejections: undefined };
 
-// Ochrana proti CSRF: změny (POST/PUT/DELETE na /api/*) jen ze stejného webu. Cizí stránka by jinak mohla
-// v prohlížeči přihlášeného uživatele (Basic auth se posílá sama) spustit stahování nebo mazání záloh.
-// Požadavky bez Originu (ntfy tlačítka, curl) projdou; webhooky Radarru/Sonarru se kontrolují tokenem.
+// CSRF protection: changes (POST/PUT/DELETE to /api/*) only from the same website. Otherwise an external page could
+// trigger downloads or backup deletion in the browser of a logged-in user (Basic auth is sent automatically).
+// Requests without Origin (ntfy buttons, curl) pass; Radarr/Sonarr webhooks are checked with a token.
 function csrfBlocked(req, pathname) {
   if (['GET', 'HEAD', 'OPTIONS'].includes(req.method)) return false;
   if (!pathname.startsWith('/api/') || pathname.startsWith('/api/webhook/')) return false;
@@ -40,8 +40,8 @@ function csrfBlocked(req, pathname) {
   const origin = req.headers.origin;
   if (!origin) return false;
   let host;
-  try { host = new URL(origin).host.toLowerCase(); } catch { return true; } // "null" (sandbox, file://) apod.
-  // Za reverzní proxy může být původní adresa v X-Forwarded-Host
+  try { host = new URL(origin).host.toLowerCase(); } catch { return true; } // "null" (sandbox, file://) etc.
+  // Behind a reverse proxy the original host may be in X-Forwarded-Host.
   const allowed = [req.headers.host, req.headers['x-forwarded-host']].filter(Boolean)
     .flatMap((h) => String(h).split(',')).map((h) => h.trim().toLowerCase());
   return !allowed.includes(host);

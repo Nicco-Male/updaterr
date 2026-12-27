@@ -1,8 +1,8 @@
-// Minimální klient qBittorrent WebUI API v2 – pro "donor" torrenty, ze kterých bereme jen zvukovou stopu
-// (mimo Radarr/Sonarr, aby je neimportovaly jako náhradu filmu), a pro zastavování zaseknutých torrentů.
+// Minimal qBittorrent WebUI API v2 client – for "donor" torrents from which we only take audio tracks
+// (outside Radarr/Sonarr so they do not import them as movie replacements), and for stopping stalled torrents.
 const { t } = require('./i18n');
 
-// Chyba při stažení .torrent z indexeru (ne v qBittorrentu) – code 'fetch': za ni může indexer
+// Error fetching .torrent from indexer (not from qBittorrent) – code 'fetch': the indexer is responsible.
 const fetchError = (msg) => Object.assign(new Error(msg), { code: 'fetch' });
 
 class QbitClient {
@@ -23,9 +23,9 @@ class QbitClient {
       signal: AbortSignal.timeout(15_000),
     });
     const text = await res.text();
-    // Cookie se jmenuje "SID" (qBittorrent 4) nebo "QBT_SID_<port>" (qBittorrent 5) – vezmeme ji celou
+    // Cookie is named "SID" (qBittorrent 4) or "QBT_SID_<port>" (qBittorrent 5) – keep the entire cookie.
     const sid = (res.headers.get('set-cookie') || '').match(/((?:QBT_)?SID[^=]*=[^;]+)/)?.[1];
-    // qBittorrent 4 vrací 200 "Ok.", qBittorrent 5 vrací 204 bez textu; neúspěch je "Fails." nebo 401/403
+    // qBittorrent 4 returns 200 "Ok.", qBittorrent 5 returns 204 with no text; failure is "Fails." or 401/403.
     if (!res.ok || text.trim() === 'Fails.' || !sid) throw new Error(t('qbit.loginFailed', { status: res.status }));
     this.sid = sid;
   }
@@ -58,10 +58,10 @@ class QbitClient {
   }
 
   /**
-   * Přidá torrent. Soubor .torrent stáhneme sami (z Prowlarru přes Radarr/Sonarr odkaz) a nahrajeme,
-   * protože qBittorrent by k odkazu nemusel dosáhnout; když odkaz přesměruje na magnet, předáme magnet.
+   * Add a torrent. Download the .torrent ourselves (from Prowlarr via the Radarr/Sonarr link) and upload it,
+   * because qBittorrent might not reach the link; if it redirects to a magnet URI, pass the magnet.
    */
-  // noShareLimits: torrent nesmí qBittorrent sám odebrat po dosažení limitu seedování (donor, který čeká na zpracování)
+  // noShareLimits: qBittorrent must not remove the torrent on reaching its seeding limit (donor awaiting processing).
   async add({ downloadUrl, magnetUrl, savepath, category, tags, noShareLimits = false }) {
     const form = new FormData();
     form.set('savepath', savepath);
@@ -99,7 +99,7 @@ class QbitClient {
     return list?.[0] || null;
   }
 
-  // Torrenty podle info hashů (malými i velkými písmeny)
+  // Torrents by info hashes (lowercase and uppercase).
   async byHashes(hashes) {
     if (!hashes.length) return [];
     return (await this.req('torrents/info', { query: { hashes: hashes.map((h) => String(h).toLowerCase()).join('|') } })) || [];
@@ -113,8 +113,8 @@ class QbitClient {
   }
 
   /**
-   * Sekvenční stahování + priorita prvního/posledního kusu (začátek videa napřed); dnes jen vypnutí u starších úloh.
-   * API je umí jen přepínat, takže podle stavu `t` z torrents/info (seq_dl, f_l_piece_prio).
+   * Sequential downloading + first/last piece priority (start of video first); now only used to disable them for older jobs.
+   * The API can only toggle them, so use state `t` from torrents/info (seq_dl, f_l_piece_prio).
    */
   async prioritizeStart(t, on) {
     const form = () => new URLSearchParams({ hashes: t.hash });
@@ -135,11 +135,11 @@ class QbitClient {
     }
   }
 
-  // Bez limitu seedování (-1): globální limit s akcí „odebrat torrent (i se soubory)“ by donor smazal dřív, než se
-  // zpracuje – u sady epizod hotové díly čekají na ostatní. Updaterr donor po sloučení smaže sám.
+  // No seeding limit (-1): a global limit with "remove torrent (with files)" would delete a donor before it
+  // is processed – completed parts of an episode set wait for the rest. Updaterr deletes the donor after merging.
   unlimitShare(hashes) { return this.setShareLimits(hashes, { ratio: -1, minutes: -1, inactive: -1 }); }
 
-  // Limity seedování torrentu: -2 = globální nastavení qBittorrentu, -1 = bez limitu, jinak poměr / minuty
+  // Torrent seeding limits: -2 = global qBittorrent setting, -1 = unlimited, otherwise ratio / minutes.
   setShareLimits(hashes, { ratio = -2, minutes = -2, inactive = -2 } = {}) {
     return this.req('torrents/setShareLimits', { method: 'POST',
       form: new URLSearchParams({ hashes, ratioLimit: String(ratio), seedingTimeLimit: String(minutes), inactiveSeedingTimeLimit: String(inactive) }) });
@@ -147,7 +147,7 @@ class QbitClient {
 
   addTags(hashes, tags) { return this.req('torrents/addTags', { method: 'POST', form: new URLSearchParams({ hashes, tags }) }); }
   removeTags(hashes, tags) { return this.req('torrents/removeTags', { method: 'POST', form: new URLSearchParams({ hashes, tags }) }); }
-  // Smaže tagy úplně (ze seznamu tagů qBittorrentu), ne jen z torrentů; `tags` jsou oddělené čárkou
+  // Delete tags entirely (from the qBittorrent tags list), not just from torrents; `tags` are comma-separated.
   deleteTags(tags) { return this.req('torrents/deleteTags', { method: 'POST', form: new URLSearchParams({ tags }) }); }
 
   delete(hash, deleteFiles = true) {

@@ -1,6 +1,6 @@
 const test = require('node:test');
 const assert = require('node:assert');
-require('../src/i18n').setLocale('cs'); // testy ověřují české texty
+require('../src/i18n').setLocale('cs'); // tests assert Czech messages
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
@@ -34,7 +34,7 @@ test('limit velikosti maže od nejstarších a počítá jen místo, které zál
     bk('new', { createdAt: NOW - DAY }),
     bk('old', { createdAt: NOW - 5 * DAY }),
     bk('mid', { createdAt: NOW - 3 * DAY }),
-    bk('linked', { createdAt: NOW - 9 * DAY, exclusive: 0 }), // hardlink s knihovnou – smazáním nic neuvolní
+    bk('linked', { createdAt: NOW - 9 * DAY, exclusive: 0 }), // hardlink to library; deleting frees no space
     bk('pinned', { createdAt: NOW - 10 * DAY, keep: 'forever', expiresAt: null }),
     bk('blocked', { createdAt: NOW - 10 * DAY, state: 'blocked' }),
   ];
@@ -54,7 +54,7 @@ function setup() {
     const src = path.join(lib, name);
     fs.writeFileSync(src, Buffer.alloc(size));
     fs.linkSync(src, path.join(dir, name));
-    if (!linked) fs.rmSync(src); // jako po importu: originál z knihovny pryč
+    if (!linked) fs.rmSync(src); // as after import: original removed from library
   };
   mk('aaa', 'Film A.mkv', 3000, false);
   mk('bbb', 'Film B.mkv', 2000, true);
@@ -87,7 +87,7 @@ test('přehled: velikost, sdílené hardlinky a zálohy bez úlohy', () => {
     assert.strictEqual(byId.ccc.keep, 'orphan');
     assert.strictEqual(byId.ccc.expiresAt, null);
     assert.strictEqual(byId.aaa.type, 'merge');
-    // aaa ještě není ověřená → drží se aspoň 30 dní od dokončení, přehled ukazuje skutečný termín (ne backupUntil)
+    // aaa not yet verified: retain for at least 30 days after completion, show actual expiry (not backupUntil)
     assert.strictEqual(byId.aaa.expiresAt, byId.aaa.finishedAt + 30 * DAY);
   } finally { fs.rmSync(root, { recursive: true, force: true }); }
 });
@@ -95,9 +95,9 @@ test('přehled: velikost, sdílené hardlinky a zálohy bez úlohy', () => {
 test('nová retence platí i pro stávající zálohy, vlastní termín ji přebije', () => {
   const { root, ctx, b } = setup();
   try {
-    for (const j of [ctx.store.s.merges.aaa, ctx.store.s.syncFixes.bbb]) j.backupCheck = { status: 'ok' }; // ověřené
+    for (const j of [ctx.store.s.merges.aaa, ctx.store.s.syncFixes.bbb]) j.backupCheck = { status: 'ok' }; // verified
     b.keep('aaa', { days: 30 });
-    assert.deepStrictEqual(b.retention({ days: 7, maxGB: 0 }), []); // aaa by jinak (10 dní) šla pryč
+    assert.deepStrictEqual(b.retention({ days: 7, maxGB: 0 }), []); // aaa would otherwise be deleted (10 days)
     b.keep('aaa', { reset: true });
     assert.deepStrictEqual(b.retention({ days: 7, maxGB: 0 }).map((x) => x.id), ['aaa']);
     assert.ok(fs.existsSync(path.join(root, 'backup', 'aaa')), 'náhled nic nemaže');
@@ -105,7 +105,7 @@ test('nová retence platí i pro stávající zálohy, vlastní termín ji přeb
     assert.deepStrictEqual(removed.map((x) => x.id), ['aaa']);
     assert.ok(!fs.existsSync(path.join(root, 'backup', 'aaa')));
     assert.strictEqual(ctx.store.s.merges.aaa.backupRemoved, true);
-    // bbb: dokončeno před 1 dnem → s retencí 3 dny vyprší za 2 dny
+    // bbb finished 1 day ago: with 3-day retention expires in 2 days
     assert.ok(Math.abs(ctx.store.s.syncFixes.bbb.backupUntil - (ctx.store.s.syncFixes.bbb.finishedAt + 7 * DAY)) < 1000);
     b.retention({ days: 3, maxGB: 0 }, { apply: true });
     assert.ok(Math.abs(ctx.store.s.syncFixes.bbb.backupUntil - (ctx.store.s.syncFixes.bbb.finishedAt + 3 * DAY)) < 1000);
@@ -116,7 +116,7 @@ test('nová retence platí i pro stávající zálohy, vlastní termín ji přeb
 test('natrvalo a ruční smazání', () => {
   const { root, ctx, b, logs } = setup();
   try {
-    for (const j of [ctx.store.s.merges.aaa, ctx.store.s.syncFixes.bbb]) j.backupCheck = { status: 'ok' }; // ověřené
+    for (const j of [ctx.store.s.merges.aaa, ctx.store.s.syncFixes.bbb]) j.backupCheck = { status: 'ok' }; // verified
     b.keep('aaa', { forever: true });
     assert.deepStrictEqual(b.retention({ days: 0, maxGB: 0 }).map((x) => x.id), ['bbb']);
     b.remove('ccc', 'ručně');
@@ -156,7 +156,7 @@ test('kontrola souboru v knihovně proti záloze', () => {
   assert.match(fileIssues(j, { ...r, verifyMs: -62 }, { lib, libProbe: good, bakProbe: bak }).join(), /62 ms/);
   assert.match(fileIssues(j, r, { lib, libProbe: good, bakProbe: bak, meas: { ok: true, offsetMs: 300 } }).join(), /300 ms/);
   assert.match(fileIssues(j, r, { lib, libProbe: good, bakProbe: null }).join(), /záloha/);
-  // Oprava synchronizace: stejný počet stop, zbytkový posun z ověření
+  // Sync repair: same track count and residual offset from verification
   const sf = { type: 'syncfix' };
   const sr = { fileId: 1, offsetMs: 400, applied: [{ verifyMs: 3 }] };
   assert.deepStrictEqual(fileIssues(sf, sr, { lib, libProbe: { ...good }, bakProbe: { ...bak, audio: good.audio } }), []);
@@ -187,14 +187,14 @@ test('ověření úloh: v pořádku se smaže (je-li zapnuto), odchylka zůstane
     assert.strictEqual(byId.ccc.check.status, 'unknown');
     assert.deepStrictEqual(sent, ['bbb']);
     assert.ok(fs.existsSync(path.join(root, 'backup', 'aaa')), 'bez nastavení se ověřená záloha nemaže');
-    // Zapnout mazání po ověření: ověřená jde pryč, ke kontrole zůstává; další ověření už neupozorňuje znovu
+    // Enable deletion after verification: remove verified, retain pending check; further verification does not notify again
     ctx.store.settings.backupDeleteVerified = true;
     await b.verify();
     assert.ok(!fs.existsSync(path.join(root, 'backup', 'aaa')));
     assert.match(logs.find((l) => /smazána/.test(l)), /sloučení ověřeno/);
     assert.ok(fs.existsSync(path.join(root, 'backup', 'bbb')));
     assert.deepStrictEqual(sent, ['bbb']);
-    // Ruční „ověřit znovu“ se stejným výsledkem znovu neupozorní
+    // Manual Verify again with same result does not notify again
     await b.verify('bbb');
     assert.deepStrictEqual(sent, ['bbb']);
   } finally { fs.rmSync(root, { recursive: true, force: true }); }
@@ -206,7 +206,7 @@ test('Radarr/Sonarr neodpovídá → zůstane čekat na ověření, nic se nema�
     ctx.store.settings.backupDeleteVerified = true;
     ctx.store.s.merges.aaa.itemKey = 'radarr:1';
     ctx.store.s.merges.aaa.results = [{ ok: true, path: '/x/Film A.mkv', fileId: 1 }];
-    ctx.store.s.merges.aaa.finishedAt = Date.now() - DAY; // retence (7 dní) ji ještě nesmaže
+    ctx.store.s.merges.aaa.finishedAt = Date.now() - DAY; // retention (7 days) does not delete it yet
     ctx.store.s.items = { 'radarr:1': { app: 'radarr' } };
     ctx.dubsync = { files: async () => { throw new Error('fetch failed'); } };
     ctx.notify = { backupReview: async () => assert.fail('nemá upozorňovat') };
@@ -222,7 +222,7 @@ test('přidaný zvuk: jazyk, kodek a rozsah posunu ze sloučených souborů', ()
   const ac3 = { lang: 'cs', codec: 'ac3', channels: 6 };
   assert.deepStrictEqual(addedAudio({ type: 'merge', need: 'cs', results: [r(980, ac3)] }),
     { lang: 'cs', tracks: [{ codec: 'ac3', channels: 6 }], offsetMs: [980, 980] });
-  // Starší úloha bez kodeku, nepovedený soubor se nepočítá
+  // Older job without codec, failed file not counted
   assert.deepStrictEqual(addedAudio({ type: 'merge', need: 'en', results: [r(-110), r(0), r(5000, null, false)] }),
     { lang: 'en', tracks: [], offsetMs: [-110, 0] });
   assert.strictEqual(addedAudio({ type: 'merge', need: 'cs', results: [r(0, ac3, false)] }), null);

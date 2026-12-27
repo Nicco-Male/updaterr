@@ -99,7 +99,7 @@ test('migrace stavu z verze jen pro CZ + EN', () => {
   assert.deepStrictEqual(st.proposals.p.candidates[0], { pri: true, sec: false, kind: 'merge', mergeLang: 'cs' });
   assert.deepStrictEqual(st.merges.m, { need: 'cs', candidate: { pri: true, sec: true } });
   assert.deepStrictEqual(st.wantLangs, { 'radarr:1': ['pri'], 'sonarr:2': ['sec'] });
-  // nový stav (bez starých klíčů) se nemění
+  // New state (without legacy keys) remains unchanged.
   const fresh = { settings: { language: 'de' } };
   migrate(fresh);
   assert.deepStrictEqual(fresh, { settings: { language: 'de' } });

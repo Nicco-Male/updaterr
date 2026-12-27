@@ -1,10 +1,10 @@
-// Grafická karta pro rozpoznání řeči (whisper.cpp přes Vulkan).
+// GPU acceleration for speech recognition (whisper.cpp via Vulkan).
 //
-// Na GPU má smysl jen Whisper – je to jediný opravdový výpočet. Měření synchronizace dabingu i slučování stop
-// jsou omezené čtením z disku a dekódováním zvuku (to na GPU nejde), korelace obálek trvá desítky ms.
+// Only Whisper benefits from the GPU – it is the only substantial computation. Dub sync measurement and track merging
+// are limited by disk reads and audio decoding (which cannot use the GPU); envelope correlation takes tens of milliseconds.
 //
-// whisper-cli je v kontejneru dvakrát: pro procesor a s Vulkanem. Když GPU selže, použije se procesor
-// a GPU se na chvíli přestane zkoušet.
+// whisper-cli exists twice in the container: CPU and Vulkan builds. If the GPU fails, use the CPU
+// and stop attempting GPU use for a while.
 const fs = require('node:fs');
 const path = require('node:path');
 const { execFile } = require('node:child_process');
@@ -13,12 +13,12 @@ const { t } = require('./i18n');
 const BIN = process.env.WHISPER_GPU_BIN || '/usr/local/bin/whisper-cli-vulkan';
 const CPU_BIN = process.env.WHISPER_BIN || '/usr/local/bin/whisper-cli';
 const DRI = process.env.GPU_DRI_DIR || '/dev/dri';
-// Krátká anglická nahrávka ze zdrojáků whisper.cpp – známý výsledek pro ověření, že GPU počítá správně
+// Short English recording from the whisper.cpp source – known result to verify that GPU computation is correct.
 const SAMPLE = process.env.WHISPER_TEST_WAV || '/models/jfk.wav';
 const RETRY_AFTER_MS = 30 * 60e3;
 
-// Stav posledního použití – co se stalo při skutečné práci (ne při testu)
-// badResults = test ukázal, že GPU počítá špatně (nespadne, jen dává chybné jazyky) → nepoužívat do dalšího úspěšného ověření
+// Status of last use – what happened during real work (not a test).
+// badResults = the test showed incorrect GPU computation (no crash, just wrong languages) → do not use until successful verification.
 const state = { device: null, lastUsedAt: null, lastError: null, failedAt: 0, cpuFallbacks: 0, badResults: false };
 
 function renderNodes() {
@@ -36,12 +36,12 @@ function renderNodes() {
 
 const binaryOk = () => fs.existsSync(BIN);
 
-// Může se GPU teď použít? (binárka, zařízení s přístupem, nedávno neselhalo)
+// Can the GPU be used now? (binary, accessible device, no recent failure)
 function usable() {
   return !state.badResults && binaryOk() && renderNodes().some((n) => n.access) && Date.now() - state.failedAt > RETRY_AFTER_MS;
 }
 
-// Z výstupu whisper-cli: jaké zařízení Vulkan našel a jestli ho whisper opravdu použil
+// From whisper-cli output: which device Vulkan found and whether Whisper actually used it.
 function parseBackend(out) {
   const dev = out.match(/ggml_vulkan: \d+ = ([^|\n]+?)\s*(?:\||\n|$)/);
   const found = out.match(/ggml_vulkan: Found (\d+) Vulkan devices?/);
@@ -72,7 +72,7 @@ function exec(bin, args, timeoutMs) {
 
 const errText = (r) => (r.err?.killed ? t('gpu.timeout') : r.out.trim().split('\n').filter(Boolean).slice(-2).join(' | ') || r.err?.message || t('gpu.unknownError'));
 
-// Zápis výsledku skutečného běhu na GPU (volá speech.js)
+// Record the result of a real GPU run (called by speech.js).
 function noteRun(out) {
   const b = parseBackend(out);
   if (b.device) state.device = b.device;
@@ -80,7 +80,7 @@ function noteRun(out) {
     state.lastUsedAt = new Date().toISOString();
     state.lastError = null;
   } else {
-    // binárka s Vulkanem běží, ale grafickou kartu nenašla – zbytečně ji nezkoušet
+    // Vulkan binary runs, but found no GPU – do not keep trying it unnecessarily.
     state.lastError = t('gpu.noCardCpu');
     state.failedAt = Date.now();
   }
@@ -109,8 +109,8 @@ function summary(enabled) {
 }
 
 /**
- * Úplné ověření: zařízení v kontejneru, oprávnění, Vulkan, a výpočet na známé nahrávce porovnaný s procesorem.
- * Vrací { ok, device, steps: [{ id, label, ok, detail }], gpu, cpu, at }.
+ * Full verification: device in the container, permissions, Vulkan, and computation on a known recording compared with CPU.
+ * Returns { ok, device, steps: [{ id, label, ok, detail }], gpu, cpu, at }.
  */
 async function check({ model }) {
   const steps = [];
@@ -132,7 +132,7 @@ async function check({ model }) {
     : t('gpu.noBinary', { bin: BIN }))) return done();
 
   const args = ['-m', model, '-l', 'auto', '-dl', '-t', '4', '-f', SAMPLE];
-  // První běh připraví shadery (Mesa je uloží do cache), měří se až druhý
+  // First run prepares shaders (Mesa caches them); only measure the second run.
   const warm = await exec(BIN, args, 180_000);
   const b = parseBackend(warm.out);
   if (b.device) state.device = b.device;
@@ -161,7 +161,7 @@ async function check({ model }) {
     state.lastError = null;
     state.badResults = false;
   } else {
-    // Výpočet proběhl, ale s chybným výsledkem – skutečná práce by tiše dávala špatné jazyky
+    // Computation succeeded but produced incorrect results – real work would silently report wrong languages.
     const bad = steps.find((s) => !s.ok);
     state.badResults = true;
     state.failedAt = Date.now();

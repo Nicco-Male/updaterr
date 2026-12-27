@@ -1,25 +1,25 @@
-// Nové verze a seznam změn: jednou za čas se zeptá GitHubu na vydání (releases) projektu, porovná je
-// s nainstalovanou verzí a novou verzi ohlásí (zvonek ve webu, Telegram/ntfy). Poznámky k vydáním se
-// ukládají do state.json (store.s.updates), takže seznam změn jde přečíst i bez připojení.
-// Ven jde jediný dotaz bez jakýchkoli údajů o instalaci; vypíná se nastavením updateCheck.
+// New versions and changelog: periodically query GitHub for project releases, compare them
+// with the installed version and announce a new version (web bell, Telegram/ntfy). Release notes
+// are stored in state.json (store.s.updates), so the changelog is readable even when offline.
+// Only one request goes out without installation-specific data; disable it with updateCheck.
 const I18N = require('./i18n');
 
 const REPO = 'nechodom/updaterr';
 const RELEASES_URL = `https://api.github.com/repos/${REPO}/releases?per_page=15`;
-const CHECK_MS = 12 * 3600e3;   // jak často se ptát
-const FORCE_MIN_MS = 30e3;      // „Zkontrolovat teď“ nejvýš jednou za půl minuty
+const CHECK_MS = 12 * 3600e3;   // how often to query
+const FORCE_MIN_MS = 30e3;      // "Check now" at most once every half minute
 const MAX_RELEASES = 15;
 const MAX_BODY = 12_000;
 
 const esc = (s) => String(s ?? '').replace(/[&<>]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;' })[c]);
 
-// "v1.4.0" / "1.4.0" → [1, 4, 0]; cokoli jiného (předběžná verze, vlastní značka) → null
+// "v1.4.0" / "1.4.0" → [1, 4, 0]; anything else (prerelease, custom tag) → null.
 function parseVersion(v) {
   const m = /^v?(\d+)\.(\d+)\.(\d+)$/.exec(String(v ?? '').trim());
   return m ? [Number(m[1]), Number(m[2]), Number(m[3])] : null;
 }
 
-// > 0: a je novější než b. Nečitelná verze je vždy „starší“.
+// > 0: a is newer than b. An unreadable version is always "older".
 function cmpVersion(a, b) {
   const x = parseVersion(a);
   const y = parseVersion(b);
@@ -31,8 +31,8 @@ function cmpVersion(a, b) {
 const plain = (s) => String(s).replace(/\[([^\]]+)\]\([^)]*\)/g, '$1').replace(/[*_`]/g, '').replace(/\s+/g, ' ').trim();
 
 /**
- * Stručný výtah z poznámek k vydání: [{ section, items }]. Bere nadpisy (## New, ## Fixes…) a pod nimi
- * tučné titulky odstavců nebo odrážky první úrovně – to, co se vejde do notifikace.
+ * Brief extract of release notes: [{ section, items }]. Takes headings (## New, ## Fixes…) followed by
+ * bold paragraph headings or first-level bullets – what fits into a notification.
  */
 function highlights(body, max = 8) {
   const out = [];
@@ -54,7 +54,7 @@ function highlights(body, max = 8) {
   return out.filter((s) => s.items.length);
 }
 
-// Jedno vydání z odpovědi GitHubu → jen to, co se ukládá a ukazuje. Koncepty a předběžné verze se neberou.
+// One release from the GitHub response → only what is saved and displayed. Ignore drafts and prereleases.
 function toRelease(r) {
   if (!r || r.draft || r.prerelease) return null;
   const v = parseVersion(r.tag_name);
@@ -66,7 +66,7 @@ function toRelease(r) {
 }
 
 class Updates {
-  // quiet: neposílat do Telegramu/ntfy (náhled jen pro čtení) – zvonek ve webu dostane oznámení vždy
+  // quiet: do not send to Telegram/ntfy (read-only preview) – the web bell always gets the notification.
   constructor(ctx, { current = require('../package.json').version, fetchImpl = (...a) => fetch(...a), quiet = false, now = () => Date.now() } = {}) {
     this.ctx = ctx;
     this.current = current;
@@ -82,7 +82,7 @@ class Updates {
   get st() { return this.ctx.store.s.updates; }
   get enabled() { return this.ctx.store.settings.updateCheck !== false; }
 
-  // Vydání novější než nainstalovaná verze, nejnovější první
+  // Releases newer than the installed version, newest first.
   newer() { return this.st.releases.filter((r) => cmpVersion(r.version, this.current) > 0); }
 
   summary() {
@@ -93,7 +93,7 @@ class Updates {
     };
   }
 
-  // Pro web: přehled + poznámky k vydáním (novější, nainstalované i starší)
+  // For the web: overview + release notes (newer, installed, and older).
   view() {
     return {
       ...this.summary(),
@@ -122,7 +122,7 @@ class Updates {
       if (!Array.isArray(data)) throw new Error(I18N.t('updates.err.badAnswer'));
       const releases = data.map(toRelease).filter(Boolean)
         .sort((a, b) => cmpVersion(b.version, a.version)).slice(0, MAX_RELEASES);
-      // Prázdná odpověď (např. dočasně skrytá vydání) nesmí smazat poznámky, které už máme
+      // An empty response (e.g. temporarily hidden releases) must not erase the notes we already have.
       if (releases.length) this.st.releases = releases;
       this.st.error = null;
     } catch (e) {
@@ -134,7 +134,7 @@ class Updates {
     if (!this.st.error) await this.announce();
   }
 
-  // Novou verzi ohlásit jednou (zvonek + kanály). Další ohlášení až u ještě novější verze.
+  // Announce a new version once (bell + channels). Announce again only for an even newer version.
   async announce() {
     const latest = this.newer()[0];
     if (!latest || !this.enabled || this.st.notified === latest.version) return;
@@ -156,7 +156,7 @@ class Updates {
     await notify.send(html).catch((e) => store.log('warn', I18N.t('updates.notifyFailed', { error: e.message })));
   }
 
-  // Po aktualizaci (běží novější verze než minule) dát do zvonku, co je nového. První spuštění jen zapíše verzi.
+  // After an update (a newer version is running), add what's new to the bell. The first run only records the version.
   noteUpgrade() {
     const { store } = this.ctx;
     const prev = this.st.ran;
@@ -173,7 +173,7 @@ class Updates {
     });
   }
 
-  // Volá se po startu a pak každou hodinu; na GitHub jde dotaz nejvýš jednou za CHECK_MS
+  // Called after startup and then hourly; GitHub is queried at most once per CHECK_MS.
   async tick() {
     if (this.enabled && !(this.st.checkedAt && this.now() - Date.parse(this.st.checkedAt) < CHECK_MS)) await this.check();
     this.noteUpgrade();

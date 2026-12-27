@@ -3,7 +3,7 @@ const assert = require('node:assert');
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
-require('../src/i18n').setLocale('cs'); // testy ověřují české texty
+require('../src/i18n').setLocale('cs'); // Tests verify Czech text.
 const { Seeding, criteriaOf, satisfied } = require('../src/seeding');
 const { plan } = require('../src/cleanup');
 const { DEFAULT_SETTINGS, validateSettings } = require('../src/store');
@@ -78,7 +78,7 @@ test('požadavky indexeru: dostažený torrent se podrží a smaže až po dosee
   assert.strictEqual(await seeding.release({ app: 'radarr', indexerId: 2, hash: 'cc', tag: 'ujob-3' }), 'deleted', 'indexer bez požadavků');
   assert.deepStrictEqual(Object.keys(store.s.seedHolds), ['aa']);
   assert.match(logs[0], /zůstává v qBittorrentu.*poměr 1.5 nebo 2 h/);
-  // Podruhé (úklid celé úlohy) se nic nezdvojí
+  // The second time (cleanup of the entire job), nothing is duplicated.
   assert.strictEqual(await seeding.release({ app: 'radarr', indexerId: 1, hash: 'aa', tag: 'ujob-1', dir: donor, root: dir, label: 'Film' }), 'held');
   assert.strictEqual(logs.length, 1);
 
@@ -120,7 +120,7 @@ test('nová nastavení jsou ve výchozím stavu vypnutá a jdou uložit', () => 
   assert.deepStrictEqual(values, { qbitKeepTorrents: true, seedRespectIndexer: true, mergeOnly: true });
 });
 
-// --- Slučování stop: úklid úlohy --------------------------------------------------------------------
+// --- Track merging: job cleanup --------------------------------------------------------------------
 const { Merger } = require('../src/merge');
 
 function mergeJob(settings, torrents) {
@@ -144,7 +144,7 @@ test('slučování: výchozí úklid smaže donor i složku úlohy', async () =>
 
 test('slučování: „nikdy nemazat“ platí i po chybě a zrušení – torrent i soubory donoru zůstanou', async () => {
   const { merger, j, dir, calls } = mergeJob({ qbitKeepTorrents: true }, [{ hash: 'aa', tag: 'ujob-1', progress: 0.5 }]);
-  await merger.cleanup(j, { deleteTorrent: true }); // takhle volá fail() i cancelNow()
+  await merger.cleanup(j, { deleteTorrent: true }); // This is how fail() and cancelNow() both call it.
   assert.deepStrictEqual(calls.filter((c) => c[0] === 'delete'), []);
   assert.deepStrictEqual(calls[0], ['limits', 'aa', {}]);
   assert.ok(fs.existsSync(path.join(dir, 'donor', 'a.mkv')), 'soubory torrentu zůstaly');

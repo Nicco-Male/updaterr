@@ -1,12 +1,12 @@
-// Po restartu serveru startují Radarr, Sonarr a qBittorrent zároveň s Updaterrem a pár sekund ještě
-// neodpovídají. Místo okamžité chyby se na ně chvíli čeká; chyba se hlásí až po uplynutí lhůty.
+// After a server restart, Radarr, Sonarr and qBittorrent start alongside Updaterr and may still be unresponsive
+// for a few seconds. Wait for them rather than reporting errors immediately; report an error only after the deadline.
 
-// Špatný klíč nebo adresa (HTTP 4xx) se čekáním nespraví – to se hlásí hned
+// Waiting cannot fix an invalid key or address (HTTP 4xx) – report that immediately.
 const permanent = (e) => /\bHTTP 4\d\d\b/.test(String(e?.message || e));
 
 /**
- * Zavolá fn; když selže, zkouší to znovu po delayMs, dokud neuplyne deadline (čas v ms).
- * Vrátí výsledek fn, nebo vyhodí poslední chybu. onWait se zavolá jednou, před prvním čekáním.
+ * Call fn; on failure retry after delayMs until deadline expires (time in milliseconds).
+ * Return fn's result or throw the last error. onWait is called once, before the first wait.
  */
 async function connectWithWait(fn, { deadline = 0, delayMs = 3000, now = () => Date.now(), sleep = (ms) => new Promise((r) => setTimeout(r, ms)), onWait } = {}) {
   let waited = false;
@@ -22,7 +22,7 @@ async function connectWithWait(fn, { deadline = 0, delayMs = 3000, now = () => D
   }
 }
 
-// STARTUP_WAIT_SEC: jak dlouho po startu čekat na služby (výchozí 90 s, 0 = nečekat)
+// STARTUP_WAIT_SEC: how long to wait for services after startup (default 90 s, 0 = no wait).
 function startupWaitMs(env = process.env) {
   const n = Number(env.STARTUP_WAIT_SEC);
   return (env.STARTUP_WAIT_SEC != null && env.STARTUP_WAIT_SEC !== '' && Number.isFinite(n) ? Math.min(600, Math.max(0, n)) : 90) * 1000;

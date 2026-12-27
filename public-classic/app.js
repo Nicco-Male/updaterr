@@ -1,16 +1,16 @@
 'use strict';
 /* ==========================================================================
-   Updaterr – webové rozhraní (bez frameworku)
+   Updaterr – web interface (no framework)
    ========================================================================== */
 
-// --- Pomocné funkce -------------------------------------------------------------
+// --- Helper functions -------------------------------------------------------------
 const $ = (s, el = document) => el.querySelector(s);
 const $$ = (s, el = document) => [...el.querySelectorAll(s)];
 const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]);
 const ucFirst = (s) => (s ? s[0].toLocaleUpperCase(I18N.locale) + s.slice(1) : s);
 const icon = (name, cls = '') => `<svg class="ic ${cls}" aria-hidden="true"><use href="#i-${name}"/></svg>`;
-// Jazyky z nastavení (server je posílá v přehledu): primární = hledaný dabing, druhý = obvykle originál.
-// Po změně jazyků v nastavení se stránka načte znovu, takže tyhle hodnoty platí po celou dobu běhu.
+// Languages from settings (the server sends them in the overview): primary = desired dubbing, secondary = usually original.
+// Changing languages in settings reloads the page, so these values hold for the entire session.
 const LANG = (() => {
   const l = I18N.boot?.languages || {};
   const pri = l.primary || { code: '', label: '?', name: '' };
@@ -18,26 +18,26 @@ const LANG = (() => {
   return { pri: pri.code, sec: sec.code, P: pri.label, S: sec.label, priName: pri.name, secName: sec.name, priFlag: pri.flag, secFlag: sec.flag };
 })();
 const langLabel = (code) => (code === LANG.pri ? LANG.P : code === LANG.sec ? LANG.S : String(code || '?').toUpperCase());
-const LP = { p: LANG.P, s: LANG.S }; // parametry překladů s jazyky
+const LP = { p: LANG.P, s: LANG.S }; // translation parameters with languages
 const TIER = { 3: `${LANG.P} + ${LANG.S}`, 2: LANG.P, 1: LANG.S, 0: t('tier.none', LP) };
 const TIER_LONG = { 3: t('tier.long.both', LP), 2: t('tier.onlyP', LP), 1: t('tier.onlyS', LP), 0: t('tier.long.none', LP) };
 const PRI_ORIG = t('tier.priOriginal', LP);
 const PRI_ORIG_PAREN = t('tier.priOriginalParen', LP);
-// U originálu v primárním jazyce je cílem samotný primární jazyk – nepsat "CZ + EN"
-// (orig = originalLanguage z Radarru/Sonarru, anglický název jazyka)
+// For a title originally in the primary language, only the primary language is needed – do not display "CZ + EN".
+// (orig = originalLanguage from Radarr/Sonarr, English language name)
 const czOrig = (t, orig) => t === 3 && Boolean(orig) && orig === LANG.priName;
 const tierChip = (t, orig, tip) => (t == null ? '' : `<span class="tier t${t}"${tip ? ` title="${esc(tip)}"` : ''}>${czOrig(t, orig) ? PRI_ORIG : TIER[t]}</span>`);
 const CONF = { likely: t('conf.likely'), guess: t('common.guess') };
-// Hledané jazyky položky (null = výchozí CZ i EN)
-// Hodnoty jsou sloty pri/sec (primární / druhý jazyk), ne kódy jazyků
-const WANT_OPTS = [['pri,sec', `${LANG.P} + ${LANG.S}`, t('want.both.help', LP)], ['pri', t('tier.onlyP', LP), t('want.pri.help', LP)], ['sec', t('tier.onlyS', LP), t('want.sec.help', LP)]];
+// Desired languages for an item (null = default CZ and EN)
+// Values are the pri/sec slots (primary / secondary language), not language codes.
+const WANT_OPTS = [['default', t('want.default.label'), t('want.default.help')], ['pri,sec', `${LANG.P} + ${LANG.S}`, t('want.both.help', LP)], ['pri', t('tier.onlyP', LP), t('want.pri.help', LP)], ['sec', t('tier.onlyS', LP), t('want.sec.help', LP)]];
 const wantLabel = (want) => want.map((l) => (l === 'pri' ? LANG.P : l === 'sec' ? LANG.S : l.toUpperCase())).join(' + ');
 const wantText = (want) => (want?.length ? t('want.only', { langs: wantLabel(want) }) : '');
-// Má soubor dané úrovně všechny hledané jazyky? (u českého originálu je "3" samotná čeština)
+// Does a file at this tier contain all desired languages? (for a Czech original, "3" is Czech only)
 const tierLangs = (t, orig) => (t === 3 ? (czOrig(t, orig) ? ['pri'] : ['pri', 'sec']) : t === 2 ? ['pri'] : t === 1 ? ['sec'] : []);
 const meetsWant = (t, want, orig) => want.every((l) => tierLangs(t, orig).includes(l));
 const wantChip = (want, tip) => `<span class="tier t3"${tip ? ` title="${esc(tip)}"` : ''}>${wantLabel(want)}</span>`;
-// Hledaný formát (kodek) videa ('' = neřešit). Úrovně: 0 starší, 1 H.264, 2 H.265 / VP9, 3 AV1
+// Desired video format (codec) ('' = ignore). Tiers: 0 older, 1 H.264, 2 H.265 / VP9, 3 AV1.
 const CODEC_OPTS = [
   ['', t('codec.none.label'), t('codec.none.help')],
   ['hevc', 'H.265 / AV1', t('codec.hevc.help')],
@@ -64,7 +64,7 @@ function ago(tm) {
   return new Date(ts(tm)).toLocaleDateString(I18N.locale);
 }
 const fullDate = (t) => (t ? new Date(ts(t)).toLocaleString(I18N.locale) : '');
-// Posun CZ dabingu proti EN (offsetMs = korekce pro mkvmerge --sync: záporná → dabing se zpožďuje)
+// Czech dubbing offset relative to English (offsetMs = correction for mkvmerge --sync: negative → dubbing is delayed).
 const syncLag = (ms) => (ms < 0 ? t('sync.lags') : t('sync.leads'));
 const syncLagSentence = (ms) => (ms < 0 ? t('sync.lagsSentence') : t('sync.leadsSentence'));
 function syncWarnText(sy) {
@@ -73,7 +73,7 @@ function syncWarnText(sy) {
 }
 const seedClass = (n) => (n == null ? '' : n >= 20 ? 'good' : n >= 8 ? 'ok' : 'low');
 const lsGet = (k, d) => { try { const v = localStorage.getItem('updaterr.' + k); return v == null ? d : JSON.parse(v); } catch { return d; } };
-const lsSet = (k, v) => { try { localStorage.setItem('updaterr.' + k, JSON.stringify(v)); } catch { /* soukromé okno */ } };
+const lsSet = (k, v) => { try { localStorage.setItem('updaterr.' + k, JSON.stringify(v)); } catch { /* private window */ } };
 
 async function api(method, path, body) {
   const res = await fetch('api/' + path, {
@@ -108,7 +108,7 @@ function confirmDialog({ title, text, ok = t('common.confirm'), danger = false }
   return new Promise((resolve) => dlg.addEventListener('close', () => resolve(dlg.returnValue === 'ok'), { once: true }));
 }
 
-// Tlačítko během akce: zablokovat a ukázat točící ikonu
+// While an action is running, disable the button and show a spinning icon.
 async function busy(btn, fn, label) {
   if (!btn || btn.disabled) return;
   const html = btn.innerHTML;
@@ -117,14 +117,14 @@ async function busy(btn, fn, label) {
   try { await fn(); } catch (e) { toast(e.message, { error: true }); } finally { if (btn.isConnected) { btn.disabled = false; btn.innerHTML = html; } }
 }
 
-// Statické texty z index.html (data-i18n = text, data-i18n-<atribut> = atribut)
+// Static text in index.html (data-i18n = text, data-i18n-<attribute> = attribute).
 function applyStaticI18n() {
   $$('[data-i18n]').forEach((el) => { el.textContent = t(el.dataset.i18n); });
   for (const a of ['title', 'aria-label', 'placeholder']) $$(`[data-i18n-${a}]`).forEach((el) => el.setAttribute(a, t(el.getAttribute(`data-i18n-${a}`))));
 }
 applyStaticI18n();
 
-// --- Stav ----------------------------------------------------------------------
+// --- State ----------------------------------------------------------------------
 const S = {
   tab: 'proposals',
   ov: null,
@@ -134,28 +134,28 @@ const S = {
   log: [],
   settings: null,
   draft: {},
-  last: {},              // poslední vykreslená data (bez zbytečného překreslování)
+  last: {},              // last rendered data (avoid unnecessary re-rendering)
   propFilter: lsGet('propFilter', 'all'),
   lib: { q: '', app: lsGet('lib.app', ''), tier: '', status: '', watched: false, desync: false, unverified: false, sort: lsGet('lib.sort', { key: 'tier', dir: 1 }), limit: 200 },
   backups: null,
-  grabbing: {},          // návrh → guid kandidáta, jehož schválení z tohohle okna ještě běží
-  bkDraft: {},           // rozepsaná retence záloh (nepřepisovat při obnovení)
+  grabbing: {},          // proposal → candidate GUID whose approval is still running from this window
+  bkDraft: {},           // pending backup retention edits (do not overwrite on refresh)
   logLevel: 'all',
   logQ: '',
   act: { f: lsGet('act.f', 'all'), q: '', open: new Set(), limit: 60 },
-  drawer: null,          // klíč otevřené položky
-  highlight: null,       // návrh k zvýraznění (#p=…)
+  drawer: null,          // key of the open item
+  highlight: null,       // proposal to highlight (#p=…)
 };
 const TABS = ['proposals', 'library', 'activity', 'backups', 'log', 'settings'];
 
-// --- Navigace ------------------------------------------------------------------
+// --- Navigation ------------------------------------------------------------------
 function route() {
   const h = location.hash.replace(/^#\/?/, '');
   const m = h.match(/^p=(\w+)/);
   if (m) { openProposal(m[1], false); return; }
   showTab(TABS.includes(h) ? h : 'proposals', false);
 }
-// Otevřít konkrétní návrh: filtr typu ho nesmí schovat
+// Open a specific proposal: the type filter must not hide it.
 function openProposal(id, push = true) {
   S.highlight = id;
   S.propFilter = 'all';
@@ -174,7 +174,7 @@ function showTab(tab, push = true) {
 $('#tabs').addEventListener('click', (e) => { const b = e.target.closest('button[data-tab]'); if (b) showTab(b.dataset.tab); });
 window.addEventListener('hashchange', route);
 
-// --- Vzhled ---------------------------------------------------------------------
+// --- Appearance ---------------------------------------------------------------------
 const currentTheme = () => document.documentElement.dataset.theme || (matchMedia('(prefers-color-scheme: light)').matches ? 'light' : 'dark');
 function applyThemeIcon() { $('#theme').innerHTML = icon(currentTheme() === 'dark' ? 'sun' : 'moon'); }
 $('#theme').addEventListener('click', () => {
@@ -185,18 +185,18 @@ $('#theme').addEventListener('click', () => {
 });
 applyThemeIcon();
 
-// Přepínač vzhledu: server podle cookie `ui` posílá nový web (public/) nebo původní z v1.3.0 (public-classic/).
-// Je to volba prohlížeče, ne nastavení aplikace – data ani API se neliší.
+// Appearance switch: the server uses the `ui` cookie to serve the new site (public/) or the original v1.3.0 site (public-classic/).
+// This is a browser preference, not an app setting – data and API remain the same.
 $('#ui-switch')?.addEventListener('click', () => {
   document.cookie = `ui=new; path=/; max-age=31536000; samesite=lax`;
   location.reload();
 });
 
-// --- Stavový řádek ----------------------------------------------------------------
+// --- Status bar ----------------------------------------------------------------
 function renderPulse() {
   const ov = S.ov;
   if (!ov) return;
-  // Pod 1100 px mají záložky jen ikonu – počet patří i do jména tlačítka (aria-label)
+  // Below 1100 px tabs show only an icon – include the count in the button name (aria-label).
   const cnt = (id, n) => {
     const el = $(id);
     el.hidden = !n;
@@ -226,7 +226,7 @@ function renderPulse() {
 }
 
 // ===================================================================================
-// Návrhy
+// Proposals
 // ===================================================================================
 function kindBadge(c) {
   const setChip = c.set ? `<span class="chip">${icon('layers')}${t('kind.set', { count: c.parts?.length || 1 })}</span>` : '';
@@ -239,7 +239,7 @@ function kindBadge(c) {
   return c.kind === 'quality' ? `<span class="chip">${icon('up')}${t('kind.quality')}</span>` : `<span class="chip">${icon('sparkles')}${t('kind.language')}</span>`;
 }
 
-// Useknutý/poškozený soubor filmu (library.js truncationOf): soubor výrazně kratší než film
+// Truncated/damaged movie file (library.js truncationOf): a file significantly shorter than the movie.
 const truncText = (x) => t('trunc.text', { file: x.fileMin, runtime: x.runtimeMin });
 const truncTitle = () => t('trunc.title');
 
@@ -248,7 +248,7 @@ function poster(url, cls = 'poster') {
   return url ? `<img class="${cls}" loading="lazy" src="${esc(url)}" alt="" onerror="this.outerHTML=this.dataset.ph" data-ph="${esc(ph)}">` : ph;
 }
 
-// Guid kandidáta, který se právě schvaluje – ze serveru (i když schválení přišlo z Telegramu/ntfy), nebo z tohohle okna
+// GUID of the candidate being approved – from the server (even if approved through Telegram/ntfy) or this window.
 const approvingGuid = (p) => p.approving || S.grabbing[p.id] || null;
 
 function optionRow(p, c, i, pending) {
@@ -258,9 +258,9 @@ function optionRow(p, c, i, pending) {
     (c.badDonorId && pending ? `<button class="btn ghost sm o-retry" data-act="retrymerge" data-id="${esc(c.badDonorId)}" title="${esc(t('option.retryMergeTitle'))}">${icon('merge')}<span>${t('option.retryMerge')}</span></button>` : '');
   const warns = (c.warnings || []).map((w) => `<span class="warn-text">${icon('alert')}${esc(w)}</span>`).join('');
   const merge = c.kind === 'merge';
-  // U sady se seedy berou z nejslabšího torrentu, velikost se sčítá
+  // For a set, the seed count is taken from the torrent with the fewest seeds; sizes are added.
   const multiPart = c.set && c.parts?.length > 1;
-  // Návrh se právě schvaluje (ověření může trvat i minuty) – po překreslení nenabízet znovu „Stáhnout“
+  // Approval is in progress (verification can take minutes) – do not offer Download again after re-rendering.
   const approving = approvingGuid(p);
   const off = approving ? ' disabled' : '';
   const action = pending
@@ -284,7 +284,7 @@ function optionRow(p, c, i, pending) {
   </div>`;
 }
 
-// "2. série: CZ + EN" / "1., 3.–5. série: EN" – stav ostatních sérií seriálu (návrh se jich netýká)
+// "Season 2: CZ + EN" / "Seasons 1, 3–5: EN" – status of the other seasons (not covered by the proposal).
 function otherSeasonsNote(list, orig) {
   if (!list?.length) return '';
   const byTier = new Map();
@@ -299,7 +299,7 @@ function otherSeasonsNote(list, orig) {
   return `<span class="sep"></span><span title="${t('proposals.otherSeasonsTitle')}">${esc(parts.join(' · '))}</span>`;
 }
 
-// Současný jazyk. S vybranými jazyky jen to, jestli je hledaný jazyk splněný ("CZ 4/8 ep."), skutečné stopy v tooltipu.
+// Current language. When languages are selected, show only whether the desired language is satisfied ("CZ 4/8 ep."); actual tracks appear in the tooltip.
 function currentChips(cur, it) {
   const tip = cur.audio ? t('proposals.audioTip', { audio: cur.audio }) : '';
   const want = it.want;
@@ -393,8 +393,8 @@ function renderProposals() {
     body = shown.map(proposalCard).join('');
   }
 
-  // Při obnově drž na místě kartu, kterou má uživatel zrovna na očích (nové návrhy nad ní by jinak stránku posunuly).
-  // Jen čekající návrhy: schválený se přesune do Vyřízených na konec stránky – na jeho místo pak přijde další v pořadí.
+  // On refresh, keep the card currently in view at the same position (new proposals above it would otherwise shift the page).
+  // Pending proposals only: an approved proposal moves to the completed section at the end of the page, and the next proposal takes its place.
   let anchor = null;
   if (window.scrollY > 0) {
     const cards = [...el.querySelectorAll('article.proposal')].filter((c) => !c.closest('details.history'));
@@ -432,14 +432,14 @@ function renderProposals() {
 }
 
 // ===================================================================================
-// Knihovna
+// Library
 // ===================================================================================
 const STATUS = {
   ok: t('status.ok'), proposal: t('status.proposal'), unchecked: t('status.unchecked'), waiting: t('status.waiting'),
   ignored: t('status.ignored'), downloading: t('status.downloading'), searching: t('status.searching'), fixing: t('status.fixing'),
 };
 
-// Posunutý dabing, který se dá opravit hned (pro položku zrovna nic neběží)
+// Out-of-sync dubbing that can be fixed immediately (nothing is currently running for the item).
 const syncFixable = (i) => i.sync?.warn && !i.downloadId;
 
 function libFiltered() {
@@ -466,7 +466,7 @@ function libFiltered() {
   });
 }
 
-// U smíšené série: kolik epizod je na tom líp než nejhorší ("1/6 ep. EN")
+// For a mixed season: how many episodes are better than the worst episode ("1/6 ep. EN").
 function epsMixed(counts, tier) {
   if (!counts) return '';
   const total = counts.reduce((a, b) => a + b, 0);
@@ -501,11 +501,11 @@ function libRow(i) {
   </tr>`;
 }
 
-// --- Hromadná kontrola a poslech ----------------------------------------------------
-// Ověřeno poslechem (pro aktuální soubory)
+// --- Bulk checking and listening ----------------------------------------------------
+// Verified by listening (for current files).
 const heard = (i) => Boolean(i.langCheck && !i.langCheck.error);
 
-// Odhad délky poslechu: průměr z už ověřených položek (film ~1 soubor, série 3 epizody)
+// Estimated listening duration: average of previously verified items (movie ~1 file, season 3 episodes).
 function listenSec(items) {
   const avg = (app, dflt) => {
     const ms = S.items.filter((i) => i.app === app && heard(i) && i.langCheck.ms).map((i) => i.langCheck.ms);
@@ -522,7 +522,7 @@ function duration(sec) {
   return h < 10 ? `${(Math.round(h * 2) / 2).toLocaleString(I18N.locale)} h` : t('count.hours', { count: Math.round(h) });
 }
 
-// Pruh v Knihovně: kolik je ověřeno poslechem a průběh hromadného poslechu
+// Library bar: how many items were verified by listening and bulk listening progress.
 function renderListen(scope) {
   const el = $('#lib-listen');
   if (!el) return;
@@ -549,7 +549,7 @@ function renderListen(scope) {
       : done < scope.length ? `<button class="btn sm ghost" data-act="lunverified" aria-pressed="${S.lib.unverified}">${S.lib.unverified ? t('listen.showAll') : t('listen.showUnverified')}</button>` : ''}`;
 }
 
-// Dialog hromadné kontroly – vrací zvolenou akci, nebo null
+// Bulk check dialog – returns the selected action or null.
 function bulkDialog() {
   const dlg = $('#bulk');
   const scope = S.items.filter((i) => !S.lib.app || i.app === S.lib.app);
@@ -602,7 +602,7 @@ function renderLibrary(full = true) {
   const watched = scope.filter((i) => i.watch).length;
   const desync = scope.filter((i) => i.sync?.warn).length;
   const sc = S.ov?.syncCheck || {};
-  // Měří se jen soubory s CZ i EN ověřenými ze stop (ne odhad z názvu, ne české dílo jen s CZ)
+  // Only measure files with CZ and EN confirmed from audio tracks (not guessed from the name, and not Czech titles with only CZ).
   const measurable = scope.filter((i) => i.syncable).length;
   const measured = scope.filter((i) => i.syncable && i.sync).length;
   const list = libFiltered();
@@ -678,14 +678,14 @@ function renderLibrary(full = true) {
   more.innerHTML = `<button class="btn ghost" data-act="lmore">${t('library.more', { n: Math.min(200, list.length - L.limit) })}</button>`;
 }
 
-// --- Detail položky ---------------------------------------------------------------
+// --- Item details ---------------------------------------------------------------
 const STAT_LABELS = {
   total: t('drawer.stat.total'), notBetter: t('drawer.stat.notBetter'), dead: t('drawer.stat.dead'), junk: t('drawer.stat.junk'), rejected: t('drawer.stat.rejected'),
   res: t('drawer.stat.res'), size: t('drawer.stat.size'), ignored: t('drawer.stat.ignored'), notPack: t('drawer.stat.notPack'), multiSeason: t('drawer.stat.multiSeason'),
 };
 
-// Výsledek ověření jazyka poslechem (whisper) v detailu položky
-// Kódy jazyků (ISO 639-1) → název v jazyce UI; 'other' = jazyk mimo tabulku
+// Language verification by listening (Whisper) result in item details.
+// Language codes (ISO 639-1) → name in the UI language; 'other' = language not in the table.
 const LANG_NAME = (code) => (code === 'other' ? t('langcheck.otherLang') : code ? langName(code) : null);
 function langCheckHtml(it) {
   if (!S.ov?.speech) return '';
@@ -706,7 +706,7 @@ function langCheckHtml(it) {
     <div style="margin-top:10px;display:flex;gap:8px;flex-wrap:wrap">${btn}${it.langFixable && !['fixing', 'downloading'].includes(it.status) ? `<button class="btn sm primary" data-act="langfix" data-key="${esc(it.key)}" title="${esc(t('langfix.btnTitle'))}">${icon('zap')}${t('langfix.btn')}</button>` : ''}</div></div>`;
 }
 
-// Donory, se kterými sloučení zvuku neprošlo – znovu se nestahují (ani pod jiným indexerem / magnetem)
+// Donors whose audio merge failed – do not download again (even from another indexer / magnet).
 function badDonorsHtml(it) {
   if (!it.badDonors?.length) return '';
   return `<div class="d-sec"><h4>${t('badDonors.title')}</h4>
@@ -763,9 +763,9 @@ function renderDrawer() {
       <div class="d-sec">
         <h4>${t('drawer.want')}</h4>
         <div class="segmented" role="group" aria-label="${t('drawer.want')}">
-          ${WANT_OPTS.map(([v, label, help]) => `<button data-act="dwant" data-key="${esc(it.key)}" data-langs="${v}" title="${esc(help)}" aria-pressed="${(it.want?.join(',') || 'pri,sec') === v}">${label}</button>`).join('')}
+          ${WANT_OPTS.map(([v, label, help]) => `<button data-act="dwant" data-key="${esc(it.key)}" data-langs="${v}" title="${esc(help)}" aria-pressed="${(it.wantOverride?.join(',') || 'default') === v}">${label}</button>`).join('')}
         </div>
-        <p class="muted small" style="margin:8px 0 0">${esc(WANT_OPTS.find(([v]) => v === (it.want?.join(',') || 'pri,sec'))[2])}.${it.app === 'sonarr' ? ` ${t('drawer.wantSeries')}` : ''}</p>
+        <p class="muted small" style="margin:8px 0 0">${esc(WANT_OPTS.find(([v]) => v === (it.wantOverride?.join(',') || 'default'))[2])}.${it.app === 'sonarr' ? ` ${t('drawer.wantSeries')}` : ''}</p>
       </div>
       <div class="d-sec">
         <h4>${t('codec.title')}</h4>
@@ -853,7 +853,7 @@ function closeDrawer() {
 $('#drawer-backdrop').addEventListener('click', closeDrawer);
 
 // ===================================================================================
-// Aktivita
+// Activity
 // ===================================================================================
 const DL_STEPS = [t('activity.step.sent'), t('activity.step.download'), t('activity.step.import'), t('activity.step.langCheck')];
 const MERGE_STEPS = [t('activity.step.downloadAudio'), t('activity.step.checkTracks'), t('activity.step.import'), t('activity.step.verify')];
@@ -867,7 +867,7 @@ function stepIndex(j) {
   if (j.type === 'syncfix') {
     const m = { queued: 0, importing: 2, blocked: 2, done: 4 };
     if (j.state in m) return m[j.state];
-    return j.results?.length || j.phase === 'fix' || /vytvářím|ověřuji/.test(j.message || '') ? 1 : 0; // text jen u starších záznamů
+    return j.results?.length || j.phase === 'fix' || /vytvářím|ověřuji/.test(j.message || '') ? 1 : 0; // text only for older records
   }
   const merge = j.type === 'merge';
   const map = merge
@@ -882,7 +882,7 @@ const jobSteps = (j) => (j.type === 'syncfix' ? SYNCFIX_STEPS : j.type === 'merg
 const jobKind = (j) => (j.active ? 'run' : j.state === 'done' ? 'done' : 'bad');
 const jobEnd = (j) => j.finishedAt || j.grabbedAt;
 const hhmm = (tm) => new Date(ts(tm)).toLocaleTimeString(I18N.locale, { hour: 'numeric', minute: '2-digit' });
-// Zbývající čas z Radarru/Sonarru ("1.06:54:44") → "1 d 7 h"
+// Remaining time from Radarr/Sonarr ("1.06:54:44") → "1 d 7 h".
 function timeLeft(s) {
   const m = String(s).match(/^(?:(\d+)\.)?(\d+):(\d+):(\d+)/);
   if (!m) return s;
@@ -891,7 +891,7 @@ function timeLeft(s) {
   return d ? `${D}${h ? ` ${H}` : ''}` : h ? `${H}${min ? ` ${t('time.dur.min', { n: min })}` : ''}` : t('time.dur.min', { n: Math.max(1, min) });
 }
 
-// Opakované pokusy (retryOf) tvoří jednu řadu: v seznamu je jen poslední pokus, starší jsou v detailu
+// Retries (retryOf) form a single chain: only the latest attempt is listed; earlier attempts appear in the details.
 function jobChains(jobs) {
   const byId = new Map(jobs.map((j) => [j.id, j]));
   const chains = new Map();
@@ -913,7 +913,7 @@ function jobBadge(j) {
   return `<span class="j-ic ${cls}" title="${esc(STATE_LABEL[j.state] || j.state)}">${icon(ic)}</span>`;
 }
 
-// Druhý řádek: co se právě děje / jak to dopadlo
+// Second line: current activity / outcome.
 function jobSub(j) {
   if (j.active) return `<span class="j-sub"><span class="state s-${j.state}">${STATE_LABEL[j.state] || j.state}</span>${j.message ? ` · ${esc(j.message)}` : ''}</span>`;
   if (j.state === 'done') {
@@ -928,7 +928,7 @@ function jobSub(j) {
   return `<span class="j-sub ${j.state === 'cancelled' ? '' : 'bad'}">${esc(j.message || STATE_LABEL[j.state] || j.state)}</span>`;
 }
 
-// Pravá část řádku: průběh u běžících, změna jazyka u hotových
+// Right side of the row: progress for running jobs, language change for completed jobs.
 function jobSide(j) {
   if (j.active) {
     const pct = Math.round((j.progress || 0) * 100);
@@ -1070,7 +1070,7 @@ function renderActivity(full = true) {
 }
 
 // ===================================================================================
-// Zálohy
+// Backups
 // ===================================================================================
 const DAY_MS = 86400e3;
 const fmtDate = (tm) => new Date(tm).toLocaleDateString(I18N.locale);
@@ -1087,7 +1087,7 @@ function bkExpiry(b) {
   return `<span title="${esc(fullDate(b.expiresAt))}">${fmtDate(b.expiresAt)} <span class="muted">(${when})</span></span>${b.keep === 'custom' ? ` <span class="chip xs">${t('backups.customDate')}</span>` : ''}`;
 }
 
-// Sloučilo se? Stav úlohy a ověření výsledku v knihovně proti záloze (backups.js)
+// Was the merge successful? Job status and library result verification against the backup (backups.js).
 function bkCheckChip(b) {
   const c = b.check || {};
   const fix = b.type === 'syncfix';
@@ -1106,7 +1106,7 @@ function bkCheckDetail(b) {
   return `<ul class="results bk-issues">${issues.map((i) => `<li class="bad">${icon('alert')}<span>${i.file ? `<span class="mono">${esc(i.file)}</span>: ` : ''}${esc(i.msg)}</span></li>`).join('')}${notes.map((n) => `<li class="muted">${icon('layers')}<span>${esc(n)}</span></li>`).join('')}</ul>`;
 }
 
-// Přidaný zvuk ze sloučení: „přidán CZ zvuk · E-AC3 5.1 · posun +980 ms“
+// Audio added by the merge: "added CZ audio · E-AC3 5.1 · offset +980 ms".
 const CODEC_NAME = { ac3: 'AC3', eac3: 'E-AC3', dts: 'DTS', truehd: 'TrueHD', aac: 'AAC', flac: 'FLAC', opus: 'Opus', mp3: 'MP3', vorbis: 'Vorbis' };
 const chLabel = (n) => ({ 1: 'mono', 2: '2.0', 6: '5.1', 7: '6.1', 8: '7.1' })[n] || (n ? `${n} ch` : '');
 const offLabel = (ms) => `${ms > 0 ? '+' : ms < 0 ? '−' : ''}${Math.abs(ms) >= 1000 ? `${(Math.abs(ms) / 1000).toLocaleString(I18N.locale, { minimumFractionDigits: 1, maximumFractionDigits: 1 })} s` : `${Math.abs(ms)} ms`}`;
@@ -1207,7 +1207,7 @@ function renderBackups() {
 async function loadBackups(force = false) {
   const o = await api('GET', 'backups');
   S.backups = o;
-  // Rozepsanou retenci nepřekreslovat (přišel by fokus i rozepsané číslo)
+  // Do not re-render retention settings while editing (focus and the entered number would be lost).
   const editing = ['bk-days', 'bk-max'].includes(document.activeElement?.id);
   if ((changed('backups', o) || force) && !editing) renderBackups();
 }
@@ -1215,7 +1215,7 @@ async function loadBackups(force = false) {
 async function saveRetention(btn) {
   const o = S.backups;
   const body = { keepBackupDays: Number(S.bkDraft.days ?? o.keepBackupDays), maxBackupGB: Number(S.bkDraft.maxGB ?? o.maxBackupGB), deleteVerified: Boolean(S.bkDraft.delVer ?? o.deleteVerified) };
-  // Prázdné pole by bylo Number('') = 0 = "smazat hned"
+  // An empty field would be Number('') = 0 = "delete immediately".
   if ([S.bkDraft.days, S.bkDraft.maxGB].some((v) => String(v ?? 'x').trim() === '')
     || ![body.keepBackupDays, body.maxBackupGB].every((n) => Number.isFinite(n) && n >= 0)) return toast(t('err.nonNegative'), { error: true });
   return busy(btn, async () => {
@@ -1262,11 +1262,11 @@ function renderLog(full = true) {
 }
 
 // ===================================================================================
-// Nastavení
+// Settings
 // ===================================================================================
-// Sekce → skupiny → pole. Pole: k (klíč), label, help, unit, min/max/step,
-// kind ('choice' = karty s popisem, 'res' = rozsah rozlišení, 'list' = seznam oddělený čárkou),
-// dep (platí jen se zapnutým jiným polem), need (vyžaduje službu z .env), warn (riskantní volba), restart
+// Sections → groups → fields. Fields: k (key), label, help, unit, min/max/step,
+// kind ('choice' = cards with descriptions, 'res' = resolution range, 'list' = comma-separated list),
+// dep (applies only when another field is enabled), need (requires a service from .env), warn (risky option), restart
 const RES = [[480, '480p'], [576, '576p'], [720, '720p · HD'], [1080, '1080p · Full HD'], [2160, '2160p · 4K']];
 const SETTINGS_UI = [
   { id: 'conn', icon: 'plug', title: t('settings.conn.title'), lead: t('settings.conn.lead') },
@@ -1275,6 +1275,10 @@ const SETTINGS_UI = [
       { title: t('settings.lang.group.dub'), fields: [
         { k: 'language', label: t('settings.field.language.label'), help: t('settings.field.language.help'), kind: 'lang' },
         { k: 'secondLanguage', label: t('settings.field.secondLanguage.label'), help: t('settings.field.secondLanguage.help'), kind: 'lang' },
+        { k: 'defaultWantedLanguages', label: t('settings.field.defaultWantedLanguages.label'), help: t('settings.field.defaultWantedLanguages.help'), kind: 'choice', options: [
+          ['both', t('settings.field.defaultWantedLanguages.both'), t('settings.field.defaultWantedLanguages.both.help')],
+          ['primary', t('settings.field.defaultWantedLanguages.primary'), t('settings.field.defaultWantedLanguages.primary.help')],
+        ] },
       ] },
       { title: t('settings.lang.group.ui'), fields: [
         { k: 'uiLanguage', label: t('settings.field.uiLanguage.label'), help: t('settings.field.uiLanguage.help'), kind: 'locale' },
@@ -1516,7 +1520,7 @@ function connRow(state, ic, name, detail, search) {
   </div>`;
 }
 
-// Stav grafické karty podle posledního ověření (při startu kontejneru a ručně v Nastavení)
+// GPU status from the latest check (on container startup and manually in Settings).
 function gpuConnRow(g) {
   const lc = g?.lastCheck;
   const env = (x) => `<span class="mono">${x}</span>`;
@@ -1603,7 +1607,7 @@ function renderSettings() {
   settingsSync();
   settingsFilter();
   settingsLive();
-  // Zvýraznění aktuální sekce v navigaci podle scrollování
+  // Highlight the current section in navigation based on scroll position.
   setSpy?.disconnect();
   setSpy = new IntersectionObserver((entries) => {
     const vis = entries.filter((x) => x.isIntersecting).sort((a, b) => a.boundingClientRect.top - b.boundingClientRect.top)[0];
@@ -1612,7 +1616,7 @@ function renderSettings() {
   $$('.set-sec').forEach((s) => setSpy.observe(s));
 }
 
-// Stav polí podle rozpracovaných změn: změněno, chyba, závislosti, tlačítko „výchozí“, lišta s uložením
+// Field status based on pending edits: changed, error, dependencies, Default button, save bar.
 function settingsSync() {
   if (!$('.set-layout')) return;
   let errors = 0;
@@ -1628,7 +1632,7 @@ function settingsSync() {
     row.classList.toggle('invalid', !!err);
     row.classList.toggle('off', depOff);
     $('.f-err', row).textContent = err;
-    // neplatnou hodnotu musí jít opravit i ve vypnuté části
+    // It must be possible to correct an invalid value even in a disabled section.
     $$('input, select', row).forEach((i) => { i.disabled = (depOff && !err) || row.hasAttribute('data-need-off'); i.setAttribute('aria-invalid', !!err); });
     const reset = $('.f-reset', row);
     const isDef = keys.every((k) => setVal(k) === setDef(k));
@@ -1657,7 +1661,7 @@ function settingsSync() {
   settingsLive();
 }
 
-// Odvozené údaje přímo u nastavení (počítají se i z neuložených hodnot)
+// Derived data alongside settings (also calculated from unsaved values).
 function settingsLive() {
   const ov = S.ov || {};
   const tempo = $('[data-live="tempo"]');
@@ -1731,7 +1735,7 @@ function settingsLive() {
   }
 }
 
-// Jellyseerr (jen když je připojený): po přidání nesmí spouštět hledání v Radarru/Sonarru
+// Jellyseerr (only if connected): after adding an item, do not trigger a search in Radarr/Sonarr.
 function jellyseerrHint(js) {
   if (!js) return '';
   if (js.error) return `<p>${icon('alert')}<span>${esc(t('jellyseerr.error', { error: js.error }))}</span></p>`;
@@ -1783,7 +1787,7 @@ function onSettingInput(e) {
 $('#view-settings').addEventListener('input', onSettingInput);
 $('#view-settings').addEventListener('change', onSettingInput);
 
-// Změna retence záloh v Nastavení maže hned – stejně jako v záložce Zálohy nejdřív ukázat, co se smaže
+// Changing backup retention in Settings deletes immediately – as in the Backups tab, first show what will be deleted.
 async function confirmRetention(draft) {
   const keys = ['keepBackupDays', 'maxBackupGB', 'backupDeleteVerified'];
   if (!keys.some((k) => k in draft)) return true;
@@ -1809,7 +1813,7 @@ async function saveSettings(btn) {
     S.draft = {};
     toast(t('toast.settingsSaved'));
     renderSettings();
-    await loadOverview(); // nové jazyky nebo jazyk UI → stránka se načte znovu
+    await loadOverview(); // new content or UI languages → the page reloads
   });
 }
 document.addEventListener('keydown', (e) => {
@@ -1818,7 +1822,7 @@ document.addEventListener('keydown', (e) => {
 window.addEventListener('beforeunload', (e) => { if (Object.keys(S.draft).length) e.preventDefault(); });
 
 // ===================================================================================
-// Akce
+// Actions
 // ===================================================================================
 async function act(btn, e) {
   const d = btn.dataset;
@@ -1832,7 +1836,7 @@ async function act(btn, e) {
       const p = S.proposals.find((x) => x.id === d.p);
       const c = p?.candidates?.find((x) => x.cid === d.c);
       if (!c) return undefined;
-      // Horší obraz kvůli lepšímu jazyku (starší záznamy mají jen text varování)
+      // Lower video quality for a better language (older records have warning text only).
       const lower = c.lowerRes ?? c.warnings?.some((w) => w.includes('nižší'));
       if (c.kind === 'merge' && c.set) {
         const ok = await confirmDialog({
@@ -1879,7 +1883,7 @@ async function act(btn, e) {
     case 'dwant': {
       if (btn.getAttribute('aria-pressed') === 'true') return;
       return busy(btn, async () => {
-        const r = await api('POST', `items/${encodeURIComponent(d.key)}/languages`, { langs: d.langs.split(',') });
+        const r = await api('POST', `items/${encodeURIComponent(d.key)}/languages`, { langs: d.langs === 'default' ? null : d.langs.split(',') });
         toast(r.want ? `${t('toast.wantOnly', { langs: wantLabel(r.want) })}${r.app === 'sonarr' ? ` ${t('common.wholeSeries')}` : ''}` : t('toast.wantDefault', LP));
         await refreshAll();
       });
@@ -2110,7 +2114,7 @@ document.addEventListener('keydown', (e) => {
 });
 
 // ===================================================================================
-// Načítání dat
+// Loading data
 // ===================================================================================
 function changed(key, data) {
   const json = JSON.stringify(data);
@@ -2121,7 +2125,7 @@ function changed(key, data) {
 
 async function loadOverview() {
   S.ov = await api('GET', 'overview');
-  // Jiné jazyky nebo jazyk UI (třeba po uložení nastavení jinde) → načíst stránku znovu s novými texty
+  // Different content or UI languages (e.g. after saving settings elsewhere) → reload the page with new text.
   const boot = I18N.boot;
   if (boot && (S.ov.locale !== boot.locale || S.ov.languages?.primary?.code !== boot.languages?.primary?.code
     || S.ov.languages?.secondary?.code !== boot.languages?.secondary?.code)) { location.reload(); return; }
@@ -2180,7 +2184,7 @@ async function refreshAll() {
   await refreshTab();
 }
 
-// Pravidelné obnovování (jen když je stránka vidět a nic se zrovna nepotvrzuje)
+// Periodic refresh (only when the page is visible and no confirmation is in progress).
 let ticks = 0;
 setInterval(async () => {
   if (document.hidden || $('#confirm').open || $('#bulk').open) return;

@@ -1,6 +1,6 @@
 const test = require('node:test');
 const assert = require('node:assert');
-require('../src/i18n').setLocale('cs'); // testy ověřují české texty
+require('../src/i18n').setLocale('cs'); // Tests verify Czech text.
 const fs = require('node:fs');
 const path = require('node:path');
 const { fold, textCompare, compareValues, copyText } = require('../public/lib');
@@ -17,7 +17,7 @@ test('Knihovna: hledání bez diakritiky a české řazení', () => {
   assert.strictEqual(compareValues('', '2026-10-19'), -1);
 });
 
-// Falešný dokument pro náhradní kopírování přes textarea
+// Mock document for fallback copying through a textarea.
 function fakeDoc({ copyOk = true } = {}) {
   const doc = {
     copied: null, added: 0, removed: 0,
@@ -36,12 +36,12 @@ test('kopírování: bez navigator.clipboard (web po http) se použije textarea'
   assert.strictEqual(await copyText('http://updaterr:8080/api/webhook/radarr', { nav: {}, doc }), true);
   assert.strictEqual(doc.copied, 'http://updaterr:8080/api/webhook/radarr');
   assert.strictEqual(doc.removed, 1, 'textarea po sobě uklidí');
-  // Clipboard API odmítne (chybí oprávnění) → taky náhradní cesta
+  // Clipboard API rejects (missing permission) → fallback path as well.
   const doc2 = fakeDoc();
   const nav = { clipboard: { writeText: async () => { throw new Error('NotAllowedError'); } } };
   assert.strictEqual(await copyText('x', { nav, doc: doc2 }), true);
   assert.strictEqual(doc2.copied, 'x');
-  // Clipboard API funguje → textarea se nepoužije
+  // Clipboard API works → textarea is not used.
   const doc3 = fakeDoc();
   let got = null;
   assert.strictEqual(await copyText('y', { nav: { clipboard: { writeText: async (t) => { got = t; } } }, doc: doc3 }), true);
@@ -74,7 +74,7 @@ test('Nastavení: každé nastavení je ve webu právě jednou a má svou skupin
   const { DEFAULT_SETTINGS } = require('../src/store');
   const app = pub('app.js');
   const ui = app.slice(app.indexOf('const TORRENT_KEYS'), app.indexOf('const SET_FIELDS'));
-  // Jen z .env / docker-compose, ve webu se nenastavují
+  // Only from .env / docker-compose; not configurable through the web UI.
   const envOnly = ['stagingDir', 'stagingDirRadarr', 'stagingDirSonarr', 'qbitCategory'];
   for (const k of Object.keys(DEFAULT_SETTINGS)) {
     const n = (ui.match(new RegExp(`'${k}'`, 'g')) || []).length;
@@ -87,7 +87,7 @@ test('Nastavení: každé nastavení je ve webu právě jednou a má svou skupin
   const secs = [...ui.matchAll(/\{ id: '(\w+)', grp: '(\w+)'/g)];
   assert.strictEqual(secs.length, 13);
   for (const [, id, grp] of secs) assert.ok(groups.includes(grp), `${id} má neznámou skupinu ${grp}`);
-  // Jedna sekce na obrazovku: bez hledání je vidět jen vybraná
+  // One section per screen: without a search only the selected section is visible.
   assert.match(app, /sec\.hidden = q \? !secHit : sec\.dataset\.sec !== S\.setSec/);
 });
 
@@ -104,7 +104,7 @@ test('Nastavení: volba „kdy torrent smazat“ pozná současné hodnoty a sta
   assert.strictEqual(which({ ...base, seedRespectIndexer: true }), 'seed');
   assert.strictEqual(which({ ...base, qbitKeepTorrents: true, mergeDeleteDonor: false }), 'never', '„nikdy“ má přednost před čímkoli');
   assert.strictEqual(which({ ...base, mergeDeleteDonor: false }), null, 'donory nemazat, importované ano = vlastní kombinace');
-  // Každá volba po výběru odpovídá sama sobě
+  // Each option matches itself after selection.
   for (const [id, , , set] of TORRENT_MODE) assert.strictEqual(which({ ...base, ...set }), id);
 });
 
@@ -122,7 +122,7 @@ test('přepínač vzhledu: původní web je úplný, oba mají tlačítko a serv
   assert.match(server, /ui=classic/);
   assert.match(server, /Vary: 'Cookie'/, 'stejná adresa, jiný obsah → nesmí se míchat v mezipaměti');
   assert.match(read('Dockerfile'), /COPY public-classic \.\/public-classic/);
-  // Cookie musí sedět přesně – „ui=classical“ ani „xui=classic“ původní vzhled nezapnou
+  // Cookie must match exactly – neither "ui=classical" nor "xui=classic" enables the original layout.
   const re = /(?:^|;\s*)ui=classic(?:;|$)/;
   assert.ok(re.test('a=1; ui=classic') && re.test('ui=classic; b=2'));
   assert.ok(!re.test('ui=classical') && !re.test('xui=classic') && !re.test('ui=new'));

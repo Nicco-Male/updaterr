@@ -1,16 +1,16 @@
-// Společné ovládání stahování a slučování: kdo je zrovna "zaneprázdněný" a schválení kandidáta.
+// Shared download and merge controls: determine what is currently "busy" and approve candidates.
 const { proposalKeys, resolveCandidate } = require('./search');
 const { t } = require('./i18n');
 
 function attachJobs(ctx) {
   const { store } = ctx;
 
-  // Návrhy, které se právě schvalují (ověření seedů může trvat i minuty) – brání dvojímu stažení.
-  // ID návrhu → guid schvalovaného kandidáta (web podle něj ukáže „Ověřuji…“ i po překreslení)
+  // Proposals currently being approved (seed verification can take minutes) – prevents double downloads.
+  // Proposal ID → guid of candidate being approved (web UI shows "Verifying…" even after rerender).
   ctx.inflight = new Map();
 
-  // Položky, pro které právě běží (nebo se spouští) stahování, slučování či oprava synchronizace.
-  // `except` = návrh, který se právě schvaluje – jeho vlastní položky se za rozpracované nepočítají.
+  // Items with running (or starting) downloads, merges or synchronization repairs.
+  // `except` = proposal being approved – its own items do not count as already in progress.
   ctx.busyKeys = ({ except = null } = {}) => new Set([
     ...ctx.downloads.active().flatMap((d) => d.itemKeys || [d.itemKey]),
     ...ctx.merger.active().map((j) => j.itemKey),
@@ -18,8 +18,8 @@ function attachJobs(ctx) {
     ...[...ctx.inflight.keys()].filter((id) => id !== except).flatMap((id) => (store.s.proposals[id] ? proposalKeys(store.s.proposals[id]) : [])),
   ]);
 
-  // Schválení kandidáta (web, Telegram, ntfy, automatika): sloučení stop, nebo výměna celého souboru.
-  // `ref` je ID kandidáta (stabilní i po přehledání), interně případně pořadí.
+  // Candidate approval (web, Telegram, ntfy, automation): merge tracks or replace the entire file.
+  // `ref` is the candidate ID (stable even after a new search), or internally its order.
   ctx.grab = async (proposalId, ref, opts) => {
     const p = store.s.proposals[proposalId];
     if (!p) throw Object.assign(new Error(t('err.proposalNotFound')), { status: 404 });
@@ -29,7 +29,7 @@ function attachJobs(ctx) {
     ctx.inflight.set(proposalId, p.candidates[idx].guid);
     try {
       const job = p.candidates[idx].kind === 'merge' ? await ctx.merger.start(proposalId, idx, opts) : await ctx.downloads.grab(proposalId, idx, opts);
-      // Kandidát se při ověření mohl nahradit čerstvým (jiné guid) – uložit ten, který se opravdu stáhl
+      // Candidate verification may have replaced it with a fresh one (different guid) – save the one actually downloaded.
       const cand = (p.grabbedIdx != null && p.candidates[p.grabbedIdx]) || p.candidates[idx];
       p.grabbedGuid = cand.guid;
       p.grabbedKind = cand.kind;

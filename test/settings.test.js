@@ -1,6 +1,6 @@
 const test = require('node:test');
 const assert = require('node:assert');
-require('../src/i18n').setLocale('cs'); // testy ověřují české texty
+require('../src/i18n').setLocale('cs'); // Tests verify Czech text.
 const { DEFAULT_SETTINGS, validateSettings } = require('../src/store');
 
 test('výchozí nastavení projde kontrolou', () => {
@@ -9,12 +9,12 @@ test('výchozí nastavení projde kontrolou', () => {
 
 test('nebezpečné nebo nesmyslné hodnoty se odmítnou a neuloží se nic', () => {
   const bad = (body) => validateSettings(body, DEFAULT_SETTINGS).errors;
-  assert.match(bad({ stallHours: 0 })[0], /stallHours/);       // každé stahování by bylo hned "mrtvé"
+  assert.match(bad({ stallHours: 0 })[0], /stallHours/);       // Every download would be "dead" immediately.
   assert.match(bad({ qbitStallMin: 0 })[0], /qbitStallMin/);
-  assert.match(bad({ searchIntervalSec: null })[0], /není číslo/); // Number(null) by bylo 0
+  assert.match(bad({ searchIntervalSec: null })[0], /není číslo/); // Number(null) would be 0.
   assert.match(bad({ recheckDays: '' })[0], /není číslo/);
   assert.match(bad({ candidatesPerProposal: 50 })[0], /1–20/);
-  assert.match(bad({ retryOnStall: 'false' })[0], /true\/false/); // Boolean('false') by bylo true
+  assert.match(bad({ retryOnStall: 'false' })[0], /true\/false/); // Boolean('false') would be true.
   assert.match(bad({ autoGrab: 'all' })[0], /off \/ target \/ any/);
   assert.match(bad({ stagingDir: null })[0], /stagingDir/);
   assert.match(bad({ stagingDir: 'relativni/cesta' })[0], /absolutní/);

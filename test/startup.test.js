@@ -2,7 +2,7 @@ const test = require('node:test');
 const assert = require('node:assert');
 const { connectWithWait, startupWaitMs, permanent } = require('../src/startup');
 
-// Hodiny, které posouvá jen sleep – test nečeká doopravdy
+// Clock advanced only by sleep – the test does not actually wait.
 function clock() {
   let t = 0;
   const sleeps = [];

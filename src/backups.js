@@ -1,9 +1,9 @@
-// Zálohy původních souborů (slučování stop, opravy synchronizace) ve stagingDir/backup/<id úlohy>:
-// přehled, ruční smazání, vlastní termín u jednotlivé zálohy a úklid podle retence (dny a max. velikost).
-// Záloha je hardlink originálu – dokud je soubor i v knihovně, místo nezabírá. Po importu ho ale
-// Radarr/Sonarr z knihovny smaže a záloha zůstane jedinou kopií, pak zabírá plnou velikost.
-// Po dokončení úlohy se ověří, že výsledek v knihovně sedí se zálohou (verify): když ano, záloha se může
-// hned smazat (backupDeleteVerified), při odchylce zůstane a přijde notifikace.
+// Original file backups (track merging, sync repairs) in stagingDir/backup/<job id>:
+// overview, manual deletion, custom expiration for individual backups, and retention cleanup (days and maximum size).
+// A backup is a hardlink to the original – while the file remains in the library, it consumes no additional space. After import,
+// Radarr/Sonarr deletes it from the library and the backup becomes the only copy, consuming its full size.
+// After a job finishes, verify that the library result matches the backup (verify): if so, the backup can
+// be deleted immediately (backupDeleteVerified); discrepancies retain the backup and trigger a notification.
 const fs = require('node:fs');
 const path = require('node:path');
 const I18N = require('./i18n');
@@ -12,10 +12,10 @@ const A = require('./audio');
 const L = require('./lang');
 
 const DAY = 86400e3;
-const BLOCKED_MIN_DAYS = 30; // nepovedený import: originál se může hodit déle
-const REVIEW_OFFSET_MS = 10_000; // takhle velký posun přidané stopy bývá jiný úvod nebo střih donoru
-const REVIEW_VERIFY_MS = 50;     // zbytkový posun ve výsledku (sloučení i oprava pustí až 80 ms)
-// Výsledek ke kontrole nebo ještě neověřený: záloha může být jediná dobrá kopie – drží se jako po nepovedeném importu
+const BLOCKED_MIN_DAYS = 30; // failed import: the original may be useful for longer
+const REVIEW_OFFSET_MS = 10_000; // a shift this large often means a different donor intro or cut
+const REVIEW_VERIFY_MS = 50;     // residual shift in the result (merging and repair permit up to 80 ms)
+// Result requiring review or still unverified: the backup may be the only good copy – retain it as after a failed import.
 const held = (b) => ['review', 'pending', 'running'].includes(b.check?.status);
 
 function walk(dir, rel = '') {
@@ -31,7 +31,7 @@ function walk(dir, rel = '') {
   return out;
 }
 
-// Kdy by se záloha smazala při retenci `days`: vlastní termín > podle stavu úlohy; null = nikdy (automaticky)
+// When a backup would be deleted under retention `days`: custom expiration > job status; null = never (automatically).
 function expiryAt(b, days) {
   if (b.keep === 'forever' || b.keep === 'orphan') return null;
   if (b.keep === 'custom') return b.expiresAt;
@@ -40,10 +40,10 @@ function expiryAt(b, days) {
   return b.expiresAt;
 }
 
-// Co se při dané retenci smaže: [{ id, why: 'age' | 'verified' | 'size' }]. S deleteVerified jdou pryč
-// hned zálohy s ověřeným sloučením (ne ty s vlastním termínem). Limit velikosti počítá jen místo, které
-// zálohy opravdu zabírají (bez hardlinků sdílených s knihovnou), a maže od nejstarších – nikdy ty
-// s vlastním termínem, běžící úlohy, zálohy po nepovedeném importu ani zálohy ke kontrole / neověřené.
+// What is deleted under the given retention: [{ id, why: 'age' | 'verified' | 'size' }]. With deleteVerified,
+// verified merge backups are removed immediately (except those with custom expiration). The size limit counts only space
+// the backups actually consume (excluding hardlinks shared with the library), deleting oldest first – never those
+// with custom expiration, running jobs, failed imports, or backups requiring review or verification.
 function plan(list, { days, maxBytes = 0, deleteVerified = false }, now = Date.now()) {
   const out = [];
   const left = [];
@@ -66,16 +66,16 @@ function plan(list, { days, maxBytes = 0, deleteVerified = false }, now = Date.n
   return out;
 }
 
-// Stav sloučení / opravy k záloze: running | pending (čeká na ověření) | ok | review | notMerged | unknown
+// Merge/repair status for a backup: running | pending (awaiting verification) | ok | review | notMerged | unknown
 function mergeStatus(j) {
   if (!j) return { status: 'unknown' };
   if (j.active) return { status: 'running' };
   if (j.state === 'blocked') return { status: 'review', issues: [{ msg: I18N.t('backup.check.blocked') }] };
-  if (j.state !== 'done') return { status: 'notMerged' }; // selhalo před importem: v knihovně zůstal originál
+  if (j.state !== 'done') return { status: 'notMerged' }; // failed before import: the original remained in the library
   return j.backupCheck || { status: 'pending' };
 }
 
-// Jaký zvuk sloučení přidalo: jazyk, kodek a kanály (starší úlohy je nemají – doplní je ověření) a posun stopy
+// Audio added by the merge: language, codec, channels (older jobs lack these; verification fills them in), and track shift.
 function addedAudio(j) {
   if (j?.type !== 'merge' || !j.need) return null;
   const done = (j.results || []).filter((r) => r.ok && !r.skipped);
@@ -86,9 +86,9 @@ function addedAudio(j) {
   return { lang: j.need, tracks: [...seen.values()], offsetMs: offsets.length ? [Math.min(...offsets), Math.max(...offsets)] : null };
 }
 
-// Co na jednom sloučeném / opraveném souboru stojí za kontrolu člověkem. r = výsledek z úlohy,
-// lib = soubor v knihovně ({ fileId, size }), libProbe / bakProbe = ffprobe souboru v knihovně a zálohy,
-// meas = měření synchronizace souboru v knihovně (dubsync), pokud už proběhlo.
+// What warrants human review in a merged/repaired file. r = job result,
+// lib = library file ({ fileId, size }), libProbe / bakProbe = ffprobe results for the library file and backup,
+// meas = measured sync of the library file (dubsync), if already performed.
 function fileIssues(j, r, { lib, libProbe, bakProbe, meas, syncWarnMs = 80 }) {
   if (!lib) return [I18N.t('backup.issue.noLibFile')];
   if (lib.fileId === r.fileId) return [I18N.t('backup.issue.original')];
@@ -107,12 +107,12 @@ function fileIssues(j, r, { lib, libProbe, bakProbe, meas, syncWarnMs = 80 }) {
     } else if (n !== n0) out.push(I18N.t('backup.issue.trackCountOrig', { n, orig: n0 }));
   }
   if (meas?.ok && Math.abs(meas.offsetMs) > syncWarnMs) out.push(I18N.t('backup.issue.syncAfter', { ms: meas.offsetMs }));
-  // Z průběhu sloučení / opravy
+  // From the merge/repair process.
   if (Math.abs(r.offsetMs) > REVIEW_OFFSET_MS) out.push(I18N.t('backup.issue.bigOffset', { sec: (r.offsetMs / 1000).toLocaleString(I18N.locale(), { minimumFractionDigits: 1, maximumFractionDigits: 1 }) }));
   const verify = j.type === 'merge' ? [r.verifyMs] : (r.applied || []).map((a) => a.verifyMs);
   const worst = Math.max(0, ...verify.filter(Number.isFinite).map(Math.abs));
   if (worst > REVIEW_VERIFY_MS) out.push(I18N.t('backup.issue.residual', { ms: worst }));
-  // direct chybí u záznamů ze starší verze – tam rozhoduje text
+  // direct is missing from older records – there the text determines the result.
   if (r.direct === false || (r.direct == null && r.via && !/přímo/.test(r.via))) out.push(I18N.t('backup.issue.indirect', { via: r.via }));
   if (r.langNote) out.push(I18N.t('backup.issue.langNote', { note: r.langNote }));
   return out;
@@ -126,14 +126,14 @@ class Backups {
   }
 
   get st() { return this.ctx.store.settings; }
-  // Kořeny záloh: samostatné staging pro filmy/seriály (podle aplikace úlohy) nebo společný stagingDir
+  // Backup roots: separate staging for movies/series (depending on the job app) or shared stagingDir.
   get roots() {
     const st = this.st;
     return [...new Set([st.stagingDirRadarr, st.stagingDirSonarr, st.stagingDir].filter(Boolean))]
       .map((d) => path.join(d, 'backup'));
   }
 
-  // Pro zobrazení v UI (jednotlivé kořeny oddělené „ · “)
+  // For UI display (individual roots separated by " · ").
   get root() { return this.roots.join(' · ') || null; }
 
   job(id) {
@@ -141,13 +141,13 @@ class Backups {
     return s.merges[id] || s.syncFixes[id] || null;
   }
 
-  // Zálohy na disku spárované s úlohami
+  // Backups on disk matched to jobs.
   list() {
     const out = [];
     const seen = new Set();
     for (const root of this.roots) {
       let dirs = [];
-      try { dirs = fs.readdirSync(root, { withFileTypes: true }).filter((e) => e.isDirectory()).map((e) => e.name); } catch { /* složka ještě není */ }
+      try { dirs = fs.readdirSync(root, { withFileTypes: true }).filter((e) => e.isDirectory()).map((e) => e.name); } catch { /* directory does not exist yet */ }
       for (const id of dirs) {
         if (seen.has(id)) continue;
         seen.add(id);
@@ -170,8 +170,8 @@ class Backups {
           size: files.reduce((s, f) => s + f.size, 0),
           exclusive: files.reduce((s, f) => s + (f.shared ? 0 : f.size), 0),
         });
-        // Zobrazený termín podle aktuální retence (backupUntil v úloze je z doby dokončení – např. bez ohledu
-        // na to, že záloha čeká na kontrolu a drží se déle)
+        // Displayed expiration under current retention (backupUntil was set at job completion, e.g. regardless of
+        // whether the backup is now awaiting review and retained longer).
         const b = out[out.length - 1];
         if (keep === 'auto' && !b.active) b.expiresAt = expiryAt(b, this.st.keepBackupDays) ?? b.expiresAt;
       }
@@ -186,7 +186,7 @@ class Backups {
       const dir = this.roots.find((d) => fs.existsSync(d)) || this.roots[0];
       const f = fs.statfsSync(dir);
       disk = { free: f.bavail * f.bsize, total: f.blocks * f.bsize };
-    } catch { /* bez disku */ }
+    } catch { /* no disk */ }
     return {
       root: this.root,
       keepBackupDays: this.st.keepBackupDays,
@@ -200,13 +200,13 @@ class Backups {
     };
   }
 
-  // Náhled / použití retence: vrátí, co se smaže. Bez `apply` nic nemění.
+  // Preview/apply retention: returns what is deleted. Without `apply`, nothing changes.
   retention({ days, maxGB, deleteVerified = this.st.backupDeleteVerified }, { apply = false } = {}) {
     const list = this.list();
     const p = plan(list, { days, maxBytes: maxGB * 1024 ** 3, deleteVerified });
     const byId = Object.fromEntries(list.map((b) => [b.id, b]));
     if (apply) {
-      // Nová retence platí i pro stávající zálohy (ne pro ty s vlastním termínem)
+      // New retention also applies to existing backups (except those with custom expiration).
       for (const b of list) {
         const j = this.job(b.id);
         if (j && b.keep === 'auto' && !b.active) {
@@ -225,8 +225,8 @@ class Backups {
     return this.retention({ days: this.st.keepBackupDays, maxGB: this.st.maxBackupGB }, { apply: true });
   }
 
-  // Ověření jedné dokončené úlohy: každý sloučený / opravený soubor v knihovně proti jeho záloze.
-  // Když Radarr/Sonarr neodpoví, vyhodí chybu (ověří se příště).
+  // Verify one completed job: each merged/repaired library file against its backup.
+  // If Radarr/Sonarr does not respond, throw an error (retry verification next time).
   async verifyJob(j) {
     const item = this.ctx.store.s.items[j.itemKey];
     const done = (j.results || []).filter((r) => r.ok && !r.skipped);
@@ -241,7 +241,7 @@ class Backups {
           f ? this.probe(f.path).catch(() => null) : null,
           this.probe(path.join(j.backupDir, path.basename(r.path))).catch(() => null),
         ]);
-        // Starší sloučení si přidanou stopu nepamatují – doplnit ji podle souboru v knihovně
+        // Older merges do not record the added track – infer it from the library file.
         if (j.type === 'merge' && !r.added && libProbe) {
           const a = libProbe.audio.find((x) => x.lang === j.need);
           if (a) r.added = { lang: j.need, codec: a.codec, channels: a.channels };
@@ -257,8 +257,8 @@ class Backups {
     return { status: issues.length ? 'review' : 'ok', at: Date.now(), files: done.length, issues, notes };
   }
 
-  // Ověří dokončené úlohy, které ještě ověřené nejsou (nebo jen `id` znovu, ručně), pošle notifikaci
-  // u odchylek a pak uklidí podle retence – ověřené zálohy hned, když je zapnuté backupDeleteVerified.
+  // Verify completed jobs not yet verified (or manually reverify just `id`), send notifications
+  // on discrepancies, then clean according to retention – verified backups immediately if backupDeleteVerified is enabled.
   async verify(id = null) {
     if (this.verifying) {
       if (id) throw new Error(I18N.t('backup.err.verifying'));
@@ -275,7 +275,7 @@ class Backups {
           c = await this.verifyJob(j);
         } catch (e) {
           if (id) throw e;
-          continue; // Radarr/Sonarr teď neodpovídá – příště
+          continue; // Radarr/Sonarr is not responding now – retry next time
         }
         const was = j.backupCheck;
         j.backupCheck = c;
@@ -285,7 +285,7 @@ class Backups {
           store.log('info', I18N.t('backup.verifiedOk', { label: j.label, what, count: c.files }));
         } else {
           store.log('warn', I18N.t('backup.verifiedReview', { label: j.label, what, issues: c.issues.map((i) => (i.file ? `${i.file}: ${i.msg}` : i.msg)).join('; ') }));
-          // Ruční „znovu ověřit“ se stejným výsledkem znovu neupozorňuje
+          // Manual reverification with the same result does not notify again.
           if (!id || was?.status !== 'review') {
             c.notified = true;
             notify.backupReview(j).catch(() => {});
@@ -306,14 +306,14 @@ class Backups {
     fs.rmSync(b.dir, { recursive: true, force: true });
     const j = this.job(id);
     if (j) j.backupRemoved = true;
-    // Opravené soubory zablokované opravy synchronizace (import neproběhl) jinak ve stagingu zůstanou navždy
+    // Otherwise repaired files from a blocked sync repair (import did not occur) remain in staging forever.
     if (j?.type === 'syncfix' && !j.active && j.dir && path.dirname(j.dir) === stagingFor(this.st, j.app)) fs.rmSync(j.dir, { recursive: true, force: true });
     this.ctx.store.save();
     this.ctx.store.log('info', I18N.t('backup.removed', { label: b.label, reason, freed: b.exclusive ? I18N.t('backup.freed', { gb: (b.exclusive / 1024 ** 3).toFixed(1) }) : '' }));
     return { removed: id };
   }
 
-  // Vlastní termín: { days } ode dneška, { forever: true }, nebo { reset: true } = zpět podle retence
+  // Custom expiration: { days } from today, { forever: true }, or { reset: true } = revert to retention.
   keep(id, { days, forever, reset }) {
     const j = this.job(id);
     if (!j || j.backupRemoved || !j.backupDir) throw Object.assign(new Error(I18N.t('backup.err.noJob')), { status: 404 });
@@ -322,7 +322,7 @@ class Backups {
       delete j.backupCustom;
       const b = this.list().find((x) => x.id === id);
       const exp = b && expiryAt({ ...b, keep: 'auto' }, this.st.keepBackupDays);
-      // Mimo hotové/zablokované úlohy termín podle stavu neexistuje – vrátit ten před vlastním termínem
+      // Outside completed/blocked jobs there is no status-based expiration – restore the value before the custom expiration.
       const auto = b && b.state !== 'done' && b.state !== 'blocked' ? j.backupUntilAuto : null;
       if (auto || exp) j.backupUntil = auto || exp;
       delete j.backupUntilAuto;
