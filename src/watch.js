@@ -146,12 +146,19 @@ function autoAllowed(store, item, cand) {
   // Additional dubbing (extraLang) does not advance the goal; target-only mode does not auto-download it.
   const target = !cand.extraLang && L.wantScore(cand.tier, wantOf(store, item), item.origLang) === 3;
   const global = (st.autoGrab === 'target' && target) || st.autoGrab === 'any';
-  if (!watched && !global) return false;
-  const minConf = watched ? ['sure', 'likely'] : ['sure'];
+  // Complete missing wanted audio after first import. For a single-language goal,
+  // keep the existing audio and resolution safeguards even during the follow-up window.
+  const follow = Boolean(st.firstGrabComplete && !cand.extraLang && (store.s.firstGrab?.follow?.[item?.key] || 0) > Date.now()
+    && (want?.length === 1
+      ? L.wantScore(item.current?.tier, want, item.origLang) < 3 && (cand.kind === 'merge'
+        ? cand.mergeLang === L.slotCode(want[0]) : L.wantScore(cand.tier, want, item.origLang) === 3)
+      : (cand.kind === 'merge' || L.wantScore(cand.tier, want, item.origLang) > L.wantScore(item.current?.tier, want, item.origLang))));
+  if (!watched && !global && !follow) return false;
+  const minConf = watched || (follow && !cand.set) ? ['sure', 'likely'] : ['sure'];
   if (!minConf.includes(cand.confidence)) return false;
   if (cand.seeders != null && cand.seeders < st.autoMinSeeders) return false;
   // Lower resolution for language upgrades requires approval, except audio merges which preserve video.
-  if (cand.kind !== 'merge' && require('./search').lowerRes(cand)) return false;
+  if (cand.kind !== 'merge' && require('./search').lowerRes(cand) && (!follow || want?.length === 1)) return false;
   // Releases that worsen the language of any episodes require approval (e.g. dual-language episode in a single-language pack).
   if (cand.worsens) return false;
   // Different movie editions (extended vs theatrical) require approval: replacement loses the cut, and merges may have a duration mismatch.

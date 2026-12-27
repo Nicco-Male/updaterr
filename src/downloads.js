@@ -19,6 +19,8 @@ const FRESH_MS = 20 * 60e3;            // revalidate search results older than t
 const UPGRADE_REJECTION = /upgrade|cutoff|existing (movie |episode )?file|custom format/i;
 // Filename cannot be parsed (e.g. typo in year): Radarr knows the movie by downloadId, only quality is missing.
 const PARSE_REJECTION = /unable to parse/i;
+// Multi-season pack: Sonarr expects only the season in the folder name.
+const PACK_REJECTION = /was unexpected considering/i;
 const VIDEO_EXT = /\.(mkv|mp4|m4v|avi|ts|m2ts|wmv|mov|mpe?g)$/i;
 const GONE = new Set(['failed', 'dismissed']);
 // Radarr/Sonarr queue states in which a torrent may legitimately be stopped: queued in qBittorrent, manually paused, or client unresponsive.
@@ -306,6 +308,7 @@ class Downloads {
       part.seenInQueue = true;
       part.lastSeenInQueue = now;
       part.queueId = q.id;
+      if (q.outputPath) part.outputPath = q.outputPath; // download location for importing remaining seasons
       if (q.guessed) {
         part.guessed = true; // matched only by guess: do not adopt its hash (cleanup might delete someone else's torrent)
         part.queueDownloadId = q.downloadId || null; // only for forced import of this queue entry
@@ -396,6 +399,12 @@ class Downloads {
     if (keys.length) {
       // MediaInfo takes a while to calculate after import.
       d.importSeenAt ??= now;
+      // Multi-season pack: manually import seasons Sonarr left behind.
+      const pending = (d.itemKeys || []).filter((k) => !changed[k] && store.s.items[k]);
+      if (d.seasons?.length > 1 && pending.length && await this.importRest(d, parts[0], pending)) {
+        d.state = 'importing';
+        return;
+      }
       if (keys.some((k) => !changed[k].mediaInfoKnown) && now - d.importSeenAt < 15 * 60e3) return;
       for (const k of keys) {
         const { mediaInfoKnown, ...current } = changed[k];
@@ -453,8 +462,10 @@ class Downloads {
         for (const it of W.watchFirst(store, firstItems)) {
           store.log('info', t(it.watch?.auto || store.s.watchSeries?.[it.arrId]?.auto ? 'download.firstWatchAuto' : 'download.firstWatch', { what: it.app === 'sonarr' ? it.title : itemLabel(it) }));
         }
-        // Return seasons from the pack that still have no file to Sonarr.
-        await this.ctx.firstGrab.giveUp(d, t('download.giveUp.notInPack'), { keepProposal: true });
+        // Search immediately for any missing wanted language.
+        this.ctx.firstGrab.followUp(firstItems);
+        // Search for uncovered seasons separately before handing them back to Sonarr.
+        await this.ctx.firstGrab.giveUp(d, t('download.giveUp.notInPack'), { keepProposal: true, requeue: true });
       }
       if (d.candidate.kind === 'cutmatch') await this.chainMerge(d);
       notify.download(d, 'done').catch(() => {});
@@ -513,17 +524,74 @@ class Downloads {
     store.save();
   }
 
-  // First download of a pack failed and replacement covers only some seasons: return the others to first download
-  // (firstgrab.js hands them to Sonarr); otherwise they would wait for a download that is no longer running.
+  // A failed first pack download has a replacement for only some seasons: requeue the rest.
+  // FirstGrab searches for another release instead of waiting for a stopped download.
   async returnUncovered(d, replacement, reason) {
     const covered = new Set(replacement.itemKeys || [replacement.itemKey]);
     const rest = (d.itemKeys || [d.itemKey]).filter((k) => !covered.has(k));
-    if (rest.length) await this.ctx.firstGrab.giveUp({ ...d, proposalId: null, itemKeys: rest }, t('download.giveUp.notInReplacement', { reason }));
+    if (rest.length) await this.ctx.firstGrab.giveUp({ ...d, proposalId: null, itemKeys: rest }, t('download.giveUp.notInReplacement', { reason }), { requeue: true });
     return rest;
   }
 
-  // Download torrent status directly in qBittorrent: null = cannot check (not configured),
-  //  { down } = not responding, { present } = at least one torrent still exists.
+  // Download folder from the ARR queue, falling back to the qBittorrent content path.
+  async contentPath(part) {
+    if (part.outputPath) return part.outputPath;
+    const hash = String(part.downloadId || part.infoHash || '').toLowerCase();
+    if (!/^[0-9a-f]{40}$/.test(hash) || !this.ctx.qbit?.enabled) return null;
+    try {
+      const [tor] = await this.ctx.qbit.byHashes([hash]);
+      return tor?.content_path || null;
+    } catch {
+      return null;
+    }
+  }
+
+  // Convert one manual import file into a ManualImport command entry.
+  importFile(d, f, downloadId) {
+    // Use release metadata for quality or languages that ARR could not parse.
+    const quality = f.quality?.quality ? f.quality : d.candidate?.arr?.quality;
+    const languages = f.languages?.length ? f.languages : d.candidate?.arr?.languages || [];
+    const base = { path: f.path, quality, languages, releaseGroup: f.releaseGroup, downloadId, indexerFlags: f.indexerFlags || 0 };
+    return d.app === 'radarr'
+      ? { ...base, movieId: d.arrId }
+      : { ...base, seriesId: d.arrId, episodeIds: f.episodes.map((e) => e.id), releaseType: f.releaseType };
+  }
+
+  // The pack left the queue after Sonarr imported only one season.
+  // Import remaining seasons from the download folder once.
+  // Return true until import ends; do not close the download or remove its torrent yet.
+  async importRest(d, part, pendingKeys) {
+    const { store } = this.ctx;
+    const now = Date.now();
+    if (await this.importRunning(d, part)) return true;
+    // Give untrackable commands time to finish if Sonarr returned no ID.
+    if (part.restImportAt) return part.restImportCmd == null && part.restImportFiles > 0 && now - part.restImportAt < 10 * 60e3;
+    part.restImportAt = now;
+    part.restImportFiles = 0;
+    const seasons = pendingKeys.map((k) => store.s.items[k].season);
+    try {
+      const folder = await this.contentPath(part);
+      if (!folder) throw new Error(t('download.rest.noFolder'));
+      const client = this.client(d.app);
+      const list = await client.manualImportFolder(folder, d.arrId);
+      const usable = (list || []).filter((f) => f.series?.id === d.arrId && f.episodes?.length
+        && f.episodes.every((e) => seasons.includes(e.seasonNumber))
+        && reasons(f).every((r) => UPGRADE_REJECTION.test(r) || PACK_REJECTION.test(r)));
+      if (!usable.length) throw new Error([...new Set((list || []).flatMap(reasons))].slice(0, 3).join('; ') || t('download.noFiles'));
+      const cmd = await client.command({ name: 'ManualImport', importMode: 'auto', files: usable.map((f) => this.importFile(d, f, part.downloadId || part.queueDownloadId)) });
+      part.restImportCmd = cmd?.id ?? null;
+      part.forceImportCmd = part.restImportCmd;
+      part.restImportFiles = usable.length;
+      store.log('info', t('download.rest.importing', { label: d.label, count: usable.length, seasons: S.formatSeasons(seasons) }));
+      return true;
+    } catch (e) {
+      store.log('warn', t('download.rest.failed', { label: d.label, seasons: S.formatSeasons(seasons), error: e.message }));
+      return false;
+    }
+  }
+
+  // Download torrent state directly from qBittorrent: null means unavailable;
+  // { down } means unresponsive; { present } means at least one torrent still exists.
   async clientState(d, parts) {
     const q = this.ctx.qbit;
     if (!q?.enabled || d.candidate?.protocol === 'usenet') return null;
@@ -574,9 +642,10 @@ class Downloads {
     const downloadId = part.downloadId || part.queueDownloadId;
     const list = await client.manualImportList(downloadId);
     const unparsed = (f) => d.app === 'radarr' && reasons(f).some((r) => PARSE_REJECTION.test(r));
+    const pack = d.seasons?.length > 1;
     let usable = list.filter((f) => {
       const rs = reasons(f);
-      if (rs.length && !rs.every((r) => UPGRADE_REJECTION.test(r) || (unparsed(f) && PARSE_REJECTION.test(r)))) return false;
+      if (rs.length && !rs.every((r) => UPGRADE_REJECTION.test(r) || (unparsed(f) && PARSE_REJECTION.test(r)) || (pack && PACK_REJECTION.test(r)))) return false;
       if (d.app === 'radarr') return f.movie?.id === d.arrId && (!unparsed(f) || VIDEO_EXT.test(f.path));
       if (f.series?.id !== d.arrId || !f.episodes?.length) return false;
       // from a multi-season pack, only the seasons we are replacing
@@ -601,15 +670,7 @@ class Downloads {
       }
       return;
     }
-    const files = usable.map((f) => {
-      // Fill in quality/languages Radarr could not infer from the filename using the downloaded release.
-      const quality = f.quality?.quality ? f.quality : d.candidate?.arr?.quality;
-      const languages = f.languages?.length ? f.languages : d.candidate?.arr?.languages || [];
-      const base = { path: f.path, quality, languages, releaseGroup: f.releaseGroup, downloadId, indexerFlags: f.indexerFlags || 0 };
-      return d.app === 'radarr'
-        ? { ...base, movieId: d.arrId }
-        : { ...base, seriesId: d.arrId, episodeIds: f.episodes.map((e) => e.id), releaseType: f.releaseType };
-    });
+    const files = usable.map((f) => this.importFile(d, f, downloadId));
     const cmd = await client.command({ name: 'ManualImport', importMode: 'auto', files });
     part.forceImportCmd = cmd?.id ?? null;
     store.log('info', t('download.forcing', {

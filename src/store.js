@@ -81,6 +81,7 @@ const DEFAULT_SETTINGS = {
   firstGrabSeries: true,
   firstGrabCancelArr: true,   // cancel any different release downloaded by Radarr/Sonarr in the meantime
   firstGrabFallback: true,    // if no suitable release or every attempt fails, start a search in Radarr/Sonarr
+  firstGrabComplete: true,    // search for and add missing wanted audio after first import
   // Verify language by listening (whisper.cpp) to detect mislabeled tracks, e.g. Czech marked as "eng"
   verifySpeech: true,
   useGpu: true,               // Whisper on GPU (Vulkan) if present, otherwise CPU (gpu.js)

@@ -73,6 +73,11 @@ class ArrClient {
     return this.get('/manualimport', { downloadId, filterExistingFiles: false }, { timeoutMs: 120_000 });
   }
 
+  // Files in a completed download folder no longer tracked by ARR (multi-season pack after first import).
+  manualImportFolder(folder, seriesId) {
+    return this.get('/manualimport', { folder, seriesId, filterExistingFiles: true }, { timeoutMs: 300_000 });
+  }
+
   command(body) { return this.post('/command', body); }
 
   // Languages as Radarr/Sonarr objects ({ id, name }) for manual import – IDs differ between Radarr and Sonarr,

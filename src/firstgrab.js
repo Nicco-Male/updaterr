@@ -10,20 +10,25 @@
 //    let it continue; otherwise cancel its download (firstGrabCancelArr), including one that appears in the queue later.
 //  - Nothing suitable, or all attempts failed → return the item to Radarr/Sonarr and trigger their search
 //    (firstGrabFallback). Only normal upgrades run after that.
+//  - If neither release has all wanted languages, plan a merge of the missing track after import.
+//  - Seasons still missing after import return to the first-download search.
 //
 // A missing item lives in store.s.items with `missing: true` and an empty `current` until downloaded, so download
 // monitoring (downloads.js) treats it like an upgrade (dead torrents, next candidate, forced import, language
 // verification). It is not shown in Library or overview.
 const L = require('./lang');
 const S = require('./seasons');
-const { newId } = require('./store');
+const { newId, stagingFor } = require('./store');
 const { posterOf } = require('./library');
-const { fetchReleases, itemLabel, basicReject, makeCandidate, rank, releaseRes, packLangs, isLocalIndexer } = require('./search');
+const { fetchReleases, itemLabel, itemNeeds, basicReject, makeCandidate, releaseRes, packLangs, isLocalIndexer, HARD_REJECT, rejectionsOf } = require('./search');
+const W = require('./watch');
 const { t } = require('./i18n');
 
 const MARGIN_MS = 10 * 60e3;          // allow external downloads this far before discovery of a new item (search after adding)
 const RETRY_MS = 10 * 60e3;           // error (e.g. unavailable indexer) → retry after this interval
 const MAX_TRIES = 3;
+const FOLLOW_MS = 14 * 86400e3;       // automatic completion window after first import
+const MAX_ROUNDS = 2;                 // requeue rounds before Sonarr takes over
 
 const norm = (s) => String(s || '').toLowerCase().replace(/[^a-z0-9]/g, '');
 const hashOf = (x) => String(x || '').toUpperCase();
@@ -88,16 +93,71 @@ function detectNew(fg, app, missing, items, now = Date.now()) {
 }
 
 // --- Release evaluation --------------------------------------------------------------
-// Nothing to compare against: every usable release is a candidate, ranked by language, confidence, resolution and seeders.
-//   siblings – { [season]: item } other missing seasons of the same show also downloading for the first time
+// Audio languages not requested: neither primary, secondary, extra languages nor the original.
+function foreignLangs(langs, origLang) {
+  const wanted = new Set([L.primary(), L.secondary(), ...L.extra(), origLang].filter(Boolean));
+  return (langs || []).filter((c) => !wanted.has(c));
+}
+
+// Possible audio donors after first download, using the same rules as merge.js donorsFor.
+function mergeDonors(item, releases, ctx) {
+  const st = ctx.store.settings;
+  const out = { pri: [], sec: [] };
+  if (!st.mergeEnabled || !ctx.qbit?.enabled || !stagingFor(st, item.app)) return out;
+  const maxGB = item.app === 'radarr' ? st.mergeMaxDonorGB : st.maxEpisodeSizeGB * Math.max(1, item.episodeCount || 10);
+  for (const r of releases) {
+    if (r.protocol === 'usenet' || ctx.store.s.ignoredGuids[r.guid]) continue;
+    if (item.app === 'sonarr' && (!r.fullSeason || S.parseSeasons(r.title).length > 1 || (r.mappedSeasonNumber ?? r.seasonNumber) !== item.season)) continue;
+    if (rejectionsOf(r).some((x) => HARD_REJECT.test(x)) || L.JUNK_RE.test(r.title)) continue;
+    if ((Number(r.seeders) || 0) < st.minSeeders || (r.size || 0) / 1024 ** 3 > maxGB) continue;
+    const lang = L.evaluateRelease(r.title, { origLang: item.origLang, arrLangs: r.languages, localIndexer: isLocalIndexer(r.indexer, st) });
+    if (lang.confidence === 'guess') continue;
+    for (const slot of ['pri', 'sec']) if (lang[slot]) out[slot].push(r);
+  }
+  return out;
+}
+
+// Deduplicate releases, retaining the best-seeded copy. Prefer a satisfied language goal,
+// then a feasible merge plan, then other releases. Compare video resolution for merge plans;
+// prefer confidence, pack coverage, resolution, fewer unwanted languages and seeders.
+function rankFirst(out, item, want = null) {
+  const dedup = new Map();
+  for (const c of out) {
+    const k = c.title.toLowerCase().replace(/[^a-z0-9]+/g, '') + ':' + Math.round(c.size / 50e6);
+    const prev = dedup.get(k);
+    if (!prev || (c.seeders || 0) > (prev.seeders || 0)) dedup.set(k, c);
+  }
+  const goal = (c) => (L.wantScore(c.tier, want, item.origLang) === 3 ? 2 : c.plan ? 1 : 0);
+  const conf = (c) => (!c.pri && item.origLang === L.secondary() ? CONF_RANK.sure : CONF_RANK[c.confidence]);
+  const seeds = (c) => Math.floor(Math.log2((c.seeders ?? 64) + 1));
+  return [...dedup.values()].sort((a, b) =>
+    goal(b) - goal(a) ||
+    (a.plan && b.plan ? b.res - a.res : 0) ||
+    (want ? 0 : b.tier - a.tier) ||
+    conf(b) - conf(a) ||
+    (b.targetSeasons?.length || 1) - (a.targetSeasons?.length || 1) ||
+    b.res - a.res ||
+    (a.foreign?.length || 0) - (b.foreign?.length || 0) ||
+    seeds(b) - seeds(a) ||
+    b.qrank - a.qrank ||
+    (b.seeders || 0) - (a.seeders || 0));
+}
+
+// Every usable release is a candidate; rankFirst determines its order.
+// siblings maps other missing seasons of the same series to their items.
 function evaluateFirst(item, releases, ctx, { siblings } = {}) {
   const st = ctx.store.settings;
   const out = [];
   const stats = { total: releases.length, notPack: 0, multiSeason: 0, dead: 0, junk: 0, rejected: 0, size: 0, res: 0, ignored: 0 };
   const seasonItems = { ...(siblings || {}), ...(item.app === 'sonarr' ? { [item.season]: item } : {}) };
   const lowSeeds = (r) => r.protocol !== 'usenet' && (Number(r.seeders) || 0) < st.minSeeders * 3;
+  // Exclude releases that failed to provide this season, even from another indexer.
+  const avoid = new Set(item.firstAvoid || []);
+  const donors = mergeDonors(item, releases, ctx);
+  const want = W.wantOf(ctx.store, item);
 
   for (const r of releases) {
+    if (avoid.has(r.guid) || avoid.has(norm(r.title))) { stats.ignored++; continue; }
     let seasons = null;
     if (item.app === 'sonarr') {
       if (!r.fullSeason) { stats.notPack++; continue; }
@@ -124,7 +184,18 @@ function evaluateFirst(item, releases, ctx, { siblings } = {}) {
       const warnings = [];
       if (lang.confidence === 'guess') warnings.push(t('search.warn.releaseGuess'));
       if (lowSeeds(r)) warnings.push(t('search.warn.lowSeeds'));
-      out.push(makeCandidate(r, { lang, tier: L.tierOf(lang, item.origLang), res, kind: 'first', warnings }));
+      const c = makeCandidate(r, { lang, tier: L.tierOf(lang, item.origLang), res, kind: 'first', warnings });
+      c.foreign = foreignLangs(lang.langs, item.origLang);
+      if (c.foreign.length) c.notes.push(t('firstgrab.note.foreign', { langs: c.foreign.map((x) => L.label(x)).join(', ') }));
+      // Plan a missing wanted track from a matching release.
+      const slot = c.tier < 3 && lang.pri !== lang.sec ? (lang.pri ? 'sec' : 'pri') : null;
+      const donor = st.firstGrabComplete !== false && slot && (!want || want.includes(slot))
+        ? donors[slot].find((d) => d.guid !== r.guid && !(item.app === 'radarr' && L.editionWarning(r.title, d.title))) : null;
+      if (donor) {
+        c.plan = { lang: L.slotCode(slot), donor: donor.title };
+        c.notes.push(t('firstgrab.note.plan', { lang: L.label(c.plan.lang), title: donor.title }));
+      }
+      out.push(c);
       continue;
     }
 
@@ -139,12 +210,14 @@ function evaluateFirst(item, releases, ctx, { siblings } = {}) {
       const tier = L.tierOf(lang, item.origLang);
       seasonTiers[s] = tier;
       if (!targets.includes(s)) continue;
-      if (!shown || tier < shown.tier || (tier === shown.tier && CONF_RANK[lang.confidence] < CONF_RANK[shown.lang.confidence])) shown = { lang, tier };
+      const score = L.wantScore(tier, W.wantOf(ctx.store, seasonItems[s]), item.origLang);
+      if (!shown || score < shown.score || (score === shown.score && CONF_RANK[lang.confidence] < CONF_RANK[shown.lang.confidence])) shown = { lang, tier, score };
     }
     const warnings = [];
     if (shown.lang.confidence === 'guess') warnings.push(t('search.warn.releaseGuess'));
     if (lowSeeds(r)) warnings.push(t('search.warn.lowSeeds'));
     const c = makeCandidate(r, { lang: shown.lang, tier: shown.tier, res, kind: 'first', warnings });
+    c.foreign = foreignLangs(shown.lang.langs, item.origLang);
     const extra = seasons.filter((s) => !targets.includes(s));
     c.notes.unshift(t(extra.length ? 'firstgrab.note.packPart' : 'firstgrab.note.pack', { seasons: S.formatSeasons(seasons), targets: S.formatSeasons(targets) }));
     if (segments.length > 1) c.notes.push(seasons.map((s) => `S${String(s).padStart(2, '0')} ${L.tierLabel(seasonTiers[s])}`).join(', '));
@@ -154,7 +227,7 @@ function evaluateFirst(item, releases, ctx, { siblings } = {}) {
     });
     out.push(c);
   }
-  return { candidates: rank(out), stats };
+  return { candidates: rankFirst(out, item, want), stats };
 }
 
 // Does a Radarr/Sonarr queue entry belong to the item (for a TV show, to one of its seasons)?
@@ -181,6 +254,7 @@ class FirstGrab {
     s.firstGrab.known ??= {};   // { [key]: when it first appeared among missing items }
     s.firstGrab.primed ??= {};  // { radarr: true } – first pass completed
     s.firstGrab.queue ??= [];   // [{ key, since, reason, tries, notBefore }]
+    s.firstGrab.follow ??= {};  // { [key]: expiration of automatic completion window }
     return s.firstGrab;
   }
 
@@ -219,6 +293,7 @@ class FirstGrab {
     const fg = this.fg;
     this.polling = true;
     try {
+      for (const [key, until] of Object.entries(fg.follow)) if (until < Date.now()) delete fg.follow[key];
       for (const app of ['radarr', 'sonarr']) {
         // Disabled → when enabled again, only record what is missing (do not download anything added in the meantime).
         if (!this.enabledFor(app)) {
@@ -302,7 +377,7 @@ class FirstGrab {
     const label = itemLabel(item);
     if (!(await this.stillMissing(item))) {
       store.log('info', t('firstgrab.arrGotIt', { label, app: appName(item.app) }));
-      this.release(item);
+      this.release(item, { follow: true });
       return;
     }
     const { proposal: p } = await this.search(item, { reason: job.reason });
@@ -316,7 +391,7 @@ class FirstGrab {
     if (same) {
       Object.assign(p, { status: 'expired', note: t('firstgrab.sameNote', { app: appName(item.app) }), updatedAt: new Date().toISOString() });
       store.log('info', t('firstgrab.same', { label, app: appName(item.app), title: same.title }));
-      this.release(item);
+      this.release(item, { follow: true });
       return;
     }
     const d = await this.ctx.grab(p.id, 0, { auto: true });
@@ -363,6 +438,7 @@ class FirstGrab {
     store.log('info', t('firstgrab.picked', {
       label, tier: L.tierLabel(c.tier), quality: c.quality, seeders: c.seeders ?? '?', title: c.title, reason,
       pack: c.targetSeasons?.length > 1 ? t('firstgrab.pickedPack', { seasons: S.formatSeasons(c.targetSeasons) }) : '',
+      plan: c.plan ? t('firstgrab.pickedPlan', { lang: L.label(c.plan.lang) }) : '',
     }));
     store.save();
     return { proposal: p, groupProposal: null, candidates: top };
@@ -465,31 +541,60 @@ class FirstGrab {
       }
     }
     store.log('info', `${itemLabel(item)}: ${why}${note}`);
-    this.release(item);
+    this.release(item, { follow: true });
   }
 
-  // First download ended without a result – the item disappears and will enter the library when it has a file.
-  release(item) {
+  // Remove a missing item. If ARR will download it, schedule completion after import.
+  release(item, { follow = false } = {}) {
     const { store } = this.ctx;
     const now = new Date().toISOString();
     for (const p of Object.values(store.s.proposals)) {
       if (p.first && p.itemKey === item.key && p.status === 'pending') Object.assign(p, { status: 'expired', updatedAt: now });
     }
     this.fg.queue = this.fg.queue.filter((j) => j.key !== item.key);
+    if (follow && store.settings.firstGrabComplete) this.fg.follow[item.key] = Date.now() + FOLLOW_MS;
     if (store.s.items[item.key]?.missing) delete store.s.items[item.key];
     store.save();
   }
 
-  // Download ended unsuccessfully with no replacement (downloads.js).
-  // keepProposal: download succeeded (only seasons absent from the pack are returned) – the proposal remains "downloaded".
-  async giveUp(d, why, { search = true, keepProposal = false } = {}) {
+  // Search for missing wanted audio immediately after first import and allow safe automatic completion.
+  followUp(items) {
+    const { store } = this.ctx;
+    const st = store.settings;
+    const out = [];
+    for (const it of items) {
+      delete it.firstRounds;
+      delete it.firstAvoid;
+      if (!st.firstGrabComplete || !itemNeeds(it, st, W.wantOf(store, it), W.codecOf(store, it)).lang) continue;
+      this.fg.follow[it.key] = Date.now() + FOLLOW_MS;
+      this.ctx.searcher?.enqueue(it.key, { reason: t('firstgrab.reason.complete') });
+      store.log('info', t('firstgrab.followUp', { label: itemLabel(it), tier: L.tierLabel(it.current.tier) }));
+      out.push(it);
+    }
+    return out;
+  }
+
+  // Requeue an uncovered season without the failed release; hand over to Sonarr after MAX_ROUNDS.
+  async requeue(item, why, d) {
+    const { store } = this.ctx;
+    item.firstRounds = (item.firstRounds || 0) + 1;
+    if (item.firstRounds > MAX_ROUNDS || !this.enabledFor(item.app)) return this.handover(item, why);
+    item.firstAvoid = [...new Set([...(item.firstAvoid || []), d.guid, norm(d.title)].filter(Boolean))];
+    this.fg.queue = this.fg.queue.filter((j) => j.key !== item.key);
+    this.fg.queue.push({ key: item.key, since: Date.now(), reason: t('firstgrab.reason.rest'), tries: 0 });
+    store.log('info', t('firstgrab.requeued', { label: itemLabel(item), why }));
+  }
+
+  // Download ended without a replacement. Preserve successful proposals and requeue uncovered seasons if requested.
+  async giveUp(d, why, { search = true, keepProposal = false, requeue = false } = {}) {
     const { store } = this.ctx;
     const p = store.s.proposals[d.proposalId];
     if (p && p.downloadId === d.id && !keepProposal) Object.assign(p, { status: 'expired', note: why, updatedAt: new Date().toISOString() });
     for (const k of d.itemKeys || [d.itemKey]) {
       const it = store.s.items[k];
       if (!it?.missing) continue;
-      if (search) await this.handover(it, why);
+      if (requeue) await this.requeue(it, why, d);
+      else if (search) await this.handover(it, why);
       else {
         store.log('info', t('firstgrab.giveUp', { label: itemLabel(it), why, app: appName(it.app) }));
         this.release(it);
@@ -498,4 +603,4 @@ class FirstGrab {
   }
 }
 
-module.exports = { FirstGrab, missingMovies, missingSeasons, detectNew, evaluateFirst, emptyCurrent, queueOfItem };
+module.exports = { FirstGrab, missingMovies, missingSeasons, detectNew, evaluateFirst, rankFirst, mergeDonors, foreignLangs, emptyCurrent, queueOfItem };

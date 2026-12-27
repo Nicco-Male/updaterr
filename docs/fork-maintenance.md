@@ -12,3 +12,7 @@ The Italian episode-set auto-approval policy is restricted to verified Sonarr se
 2. Run npm test (Node 22 or newer); check both UIs and the language defaults, title overrides, approval safeguards, and merge/import verification.
 3. Review upstream release changes and open a PR on the fork. The upstream release checker is informational: an upstream tag is not a tested fork release.
 4. Back up application data and configuration before deploying a reviewed revision. Keep a rollback checkout. Never commit application state, credentials or .env files.
+
+### Upstream v1.5.1
+
+The fork retains multi-season import/requeue and immediate missing-audio completion. The first-download ranking uses the inherited or explicit language goal, rather than preferring dual audio unconditionally. Primary-only completion never seeks secondary audio just to satisfy the default, and the known-secondary preservation and lower-resolution approval rules still apply. The upstream multi-season import has only been exercised against mocks, not a live ARR installation.
