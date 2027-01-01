@@ -1,12 +1,12 @@
-// Jellyseerr / Seerr (volitelné): spouští po schválení žádosti hledání v Radarru/Sonarru? Kvůli prvnímu stažení
-// (firstgrab.js) má být vypnuté – jinak Radarr/Sonarr stáhne dřív a Updaterr jeho stažení ruší.
-// Zdroj: namountovaný settings.json (JELLYSEERR_CONFIG), nebo API (JELLYSEERR_URL + JELLYSEERR_API_KEY).
-// JELLYSEERR_URL je zároveň odkaz do nastavení v UI. Bez Jellyseerru vrací null a UI o něm nemluví.
+// Jellyseerr / Seerr (optional): does approving a request trigger search in Radarr/Sonarr? For first downloads
+// (firstgrab.js) this should be disabled – otherwise Radarr/Sonarr downloads first, and Updaterr cancels that download.
+// Source: mounted settings.json (JELLYSEERR_CONFIG), or API (JELLYSEERR_URL + JELLYSEERR_API_KEY).
+// JELLYSEERR_URL is also the settings link in the UI. Without Jellyseerr, return null and omit it from the UI.
 const fs = require('node:fs');
 
 const CACHE_MS = 60e3;
 
-// Servery Radarr/Sonarr z nastavení Jellyseerru → [{ name, search }]
+// Radarr/Sonarr servers from Jellyseerr settings → [{ name, search }].
 const servers = (list) => (Array.isArray(list) ? list : []).map((x) => ({ name: x.name || '?', is4k: Boolean(x.is4k), search: !x.preventSearch }));
 
 class Jellyseerr {
@@ -33,7 +33,7 @@ class Jellyseerr {
     return { radarr: servers(radarr), sonarr: servers(sonarr) };
   }
 
-  // { url, radarr, sonarr, error? } (nejvýš minutu staré), nebo null bez Jellyseerru
+  // { url, radarr, sonarr, error? } (at most one minute old), or null without Jellyseerr.
   async status() {
     if (!this.enabled) return null;
     if (this.cache && Date.now() - this.cache.at < CACHE_MS) return this.cache.value;
@@ -47,7 +47,7 @@ class Jellyseerr {
     return value;
   }
 
-  // Poslední známý stav bez čekání (přehled se načítá často)
+  // Last known state without waiting (the overview is loaded frequently).
   summary() {
     if (!this.enabled) return null;
     if (!this.cache || Date.now() - this.cache.at >= CACHE_MS) this.status().catch(() => {});

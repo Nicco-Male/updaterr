@@ -1,6 +1,6 @@
 const test = require('node:test');
 const assert = require('node:assert');
-require('../src/i18n').setLocale('cs'); // testy ověřují české texty
+require('../src/i18n').setLocale('cs'); // Tests verify Czech text.
 const { FirstGrab, missingMovies, missingSeasons, detectNew, evaluateFirst } = require('../src/firstgrab');
 const { attachJobs } = require('../src/jobs');
 const { Downloads } = require('../src/downloads');
@@ -36,9 +36,9 @@ test('první průchod si jen zapamatuje, co chybí; nové až potom', () => {
   assert.deepStrictEqual(detectNew(fg, 'radarr', missingMovies([movie(1)]), items), []);
   const fresh = detectNew(fg, 'radarr', missingMovies([movie(1), movie(2)]), items);
   assert.deepStrictEqual(fresh.map((x) => x.key), ['radarr:2']);
-  // Pořád chybí → podruhé už ne
+  // Still missing → not a second time.
   assert.deepStrictEqual(detectNew(fg, 'radarr', missingMovies([movie(1), movie(2)]), items), []);
-  // Stažený zmizí z paměti; když zase chybí (smazaný soubor) a v knihovně byl, nestahuje se
+  // Downloaded item leaves the cache; if missing again (deleted file) and previously in the library, do not download it.
   detectNew(fg, 'radarr', missingMovies([movie(1)]), items);
   assert.ok(!fg.known['radarr:2']);
   items['radarr:2'] = { key: 'radarr:2', current: { tier: 3 } };
@@ -116,7 +116,7 @@ test('nový film: Updaterr stáhne svůj výběr a zruší, co mezitím stáhl R
   assert.strictEqual(d.parts[0].downloadId, 'OURS', 'vlastní torrent poznaný podle historie');
   assert.deepStrictEqual(removed, [{ id: 10, blocklist: false, removeFromClient: true }]);
   assert.deepStrictEqual(d.cancelledForeign, ['Film.2026.1080p.WEB-DL']);
-  // Vlastní stažení ve frontě se nikdy neruší
+  // Our own download in the queue is never cancelled.
   assert.strictEqual(queue.length, 0, 'cizí stažení je z fronty pryč');
   queue.push({ id: 11, movieId: 1, downloadId: 'OURS', title: 'jiny nazev torrentu', size: 4e9, sizeleft: 4e9 });
   const left = await ctx.firstGrab.cancelForeign(d, queue);
@@ -174,11 +174,47 @@ test('mrtvý torrent prvního stažení → další kandidát, nakonec hledání
   assert.ok(d2?.first, 'náhrada je taky první stažení');
   assert.strictEqual(d2.title, 'Film.2026.1080p.WEB-DL');
   assert.ok(store.s.items['radarr:1']?.missing);
-  // Druhý pokus taky selže → limit pokusů → Radarr převezme
+  // Second attempt fails too → retry limit → Radarr takes over.
   queue.splice(0, queue.length, { id: 21, movieId: 1, downloadId: 'OURS', title: 'x', size: 4e9, sizeleft: 4e9, status: 'failed' });
   d2.parts[0].downloadId = 'OURS';
   await ctx.downloads.tick();
   assert.strictEqual(d2.state, 'failed');
   assert.ok(!store.s.items['radarr:1'], 'položka uvolněna');
   assert.deepStrictEqual(commands, [{ name: 'MoviesSearch', movieIds: [1] }]);
+});
+
+test('hledané jazyky položky rozhodují i u prvního stažení: „jen EN“ nevezme balík jen s dabingem', () => {
+  const store = storeOf();
+  const item = { key: 'sonarr:7:3', app: 'sonarr', arrId: 7, season: 3, origLang: 'en', missing: true, episodeCount: 8, current: {} };
+  const releases = [
+    rel('cz', 'Show S03 (CZ)[1080p]', { fullSeason: true, seasonNumber: 3 }),
+    rel('en', 'Show.S03.1080p.WEB.H264-GRP', { fullSeason: true, seasonNumber: 3 }),
+    rel('czen', 'Show S03 (CZ/EN)[720p]', { fullSeason: true, seasonNumber: 3, ...q(720) }),
+  ];
+  assert.deepStrictEqual(evaluateFirst(item, releases, { store }).candidates.map((c) => c.guid), ['czen', 'cz', 'en'], 'bez omezení: oba jazyky, pak dabing');
+  store.s.wantLangs = { 'sonarr:7': ['sec'] };
+  assert.deepStrictEqual(evaluateFirst(item, releases, { store }).candidates.map((c) => c.guid), ['en', 'czen', 'cz'], 'EN v lepším obrazu před CZ + EN 720p, jen CZ až nakonec');
+  store.s.wantLangs = { 'sonarr:7': ['pri'] };
+  assert.deepStrictEqual(evaluateFirst(item, releases, { store }).candidates.map((c) => c.guid), ['cz', 'czen', 'en']);
+});
+
+test('načtení knihovny během hledání náhrady za mrtvý torrent chybějící položku nesmaže', async () => {
+  const { syncLibrary } = require('../src/library');
+  const { ctx, store, queue } = setup({ settings: { maxRetries: 2 } });
+  await ctx.firstGrab.tick();
+  const d1 = Object.values(store.s.downloads)[0];
+  queue.push({ id: 20, movieId: 1, downloadId: 'OURS', title: 'x', size: 4e9, sizeleft: 4e9, status: 'failed' });
+  const { get, searchReleases } = ctx.radarr;
+  ctx.radarr.get = async (path) => (path === '/movie' ? [movie(1)] : get(path));
+  let synced = 0;
+  ctx.radarr.searchReleases = async () => { synced++; await syncLibrary(ctx); return searchReleases(); };
+  // o 10 minut později: výsledek prvního hledání už v paměti není, náhrada se hledá doopravdy
+  const real = Date.now;
+  const later = real() + 10 * 60e3;
+  Date.now = () => later;
+  try { await ctx.downloads.tick(); } finally { Date.now = real; }
+  assert.strictEqual(synced, 1, 'knihovna se načetla uprostřed hledání náhrady');
+  assert.ok(store.s.items['radarr:1']?.missing, 'položka bez souboru zůstala');
+  assert.ok(Object.values(store.s.downloads).find((x) => x.retryOf === d1.id), 'náhrada se stáhla');
+  assert.strictEqual(ctx.firstGrab.tracked('radarr:1'), true, 'teď ji drží náhradní stahování');
 });

@@ -1,43 +1,45 @@
 'use strict';
 /* ==========================================================================
-   Updaterr – webové rozhraní (bez frameworku)
+   Updaterr – web interface (no framework)
    ========================================================================== */
 
-// --- Pomocné funkce -------------------------------------------------------------
+// --- Helper functions -------------------------------------------------------------
 const $ = (s, el = document) => el.querySelector(s);
 const $$ = (s, el = document) => [...el.querySelectorAll(s)];
 const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]);
 const ucFirst = (s) => (s ? s[0].toLocaleUpperCase(I18N.locale) + s.slice(1) : s);
 const icon = (name, cls = '') => `<svg class="ic ${cls}" aria-hidden="true"><use href="#i-${name}"/></svg>`;
-// Jazyky z nastavení (server je posílá v přehledu): primární = hledaný dabing, druhý = obvykle originál.
-// Po změně jazyků v nastavení se stránka načte znovu, takže tyhle hodnoty platí po celou dobu běhu.
+// Languages from settings (the server sends them in the overview): primary = desired dubbing, secondary = usually original.
+// Changing languages in settings reloads the page, so these values hold for the entire session.
 const LANG = (() => {
   const l = I18N.boot?.languages || {};
   const pri = l.primary || { code: '', label: '?', name: '' };
   const sec = l.secondary || { code: '', label: '?', name: '' };
-  return { pri: pri.code, sec: sec.code, P: pri.label, S: sec.label, priName: pri.name, secName: sec.name, priFlag: pri.flag, secFlag: sec.flag };
+  return { pri: pri.code, sec: sec.code, P: pri.label, S: sec.label, priName: pri.name, secName: sec.name };
 })();
-const langLabel = (code) => (code === LANG.pri ? LANG.P : code === LANG.sec ? LANG.S : String(code || '?').toUpperCase());
+// Zkratka jazyka jako na serveru (katalog z /api/languages: cs → CZ, uk → UA); bez katalogu aspoň kód velkými písmeny
+const langLabel = (code) => (code === LANG.pri ? LANG.P : code === LANG.sec ? LANG.S
+  : S.langs?.languages?.find((l) => l.code === code)?.label || String(code || '?').toUpperCase());
 const LP = { p: LANG.P, s: LANG.S }; // parametry překladů s jazyky
 const TIER = { 3: `${LANG.P} + ${LANG.S}`, 2: LANG.P, 1: LANG.S, 0: t('tier.none', LP) };
 const TIER_LONG = { 3: t('tier.long.both', LP), 2: t('tier.onlyP', LP), 1: t('tier.onlyS', LP), 0: t('tier.long.none', LP) };
 const PRI_ORIG = t('tier.priOriginal', LP);
 const PRI_ORIG_PAREN = t('tier.priOriginalParen', LP);
-// U originálu v primárním jazyce je cílem samotný primární jazyk – nepsat "CZ + EN"
-// (orig = originalLanguage z Radarru/Sonarru, anglický název jazyka)
+// For a title originally in the primary language, only the primary language is needed – do not display "CZ + EN".
+// (orig = originalLanguage from Radarr/Sonarr, English language name)
 const czOrig = (t, orig) => t === 3 && Boolean(orig) && orig === LANG.priName;
 const tierChip = (t, orig, tip) => (t == null ? '' : `<span class="tier t${t}"${tip ? ` title="${esc(tip)}"` : ''}>${czOrig(t, orig) ? PRI_ORIG : TIER[t]}</span>`);
 const CONF = { likely: t('conf.likely'), guess: t('common.guess') };
-// Hledané jazyky položky (null = výchozí CZ i EN)
-// Hodnoty jsou sloty pri/sec (primární / druhý jazyk), ne kódy jazyků
-const WANT_OPTS = [['pri,sec', `${LANG.P} + ${LANG.S}`, t('want.both.help', LP)], ['pri', t('tier.onlyP', LP), t('want.pri.help', LP)], ['sec', t('tier.onlyS', LP), t('want.sec.help', LP)]];
+// Desired languages for an item (null = default CZ and EN)
+// Values are the pri/sec slots (primary / secondary language), not language codes.
+const WANT_OPTS = [['default', t('want.default.label'), t('want.default.help')], ['pri,sec', `${LANG.P} + ${LANG.S}`, t('want.both.help', LP)], ['pri', t('tier.onlyP', LP), t('want.pri.help', LP)], ['sec', t('tier.onlyS', LP), t('want.sec.help', LP)]];
 const wantLabel = (want) => want.map((l) => (l === 'pri' ? LANG.P : l === 'sec' ? LANG.S : l.toUpperCase())).join(' + ');
 const wantText = (want) => (want?.length ? t('want.only', { langs: wantLabel(want) }) : '');
-// Má soubor dané úrovně všechny hledané jazyky? (u českého originálu je "3" samotná čeština)
+// Does a file at this tier contain all desired languages? (for a Czech original, "3" is Czech only)
 const tierLangs = (t, orig) => (t === 3 ? (czOrig(t, orig) ? ['pri'] : ['pri', 'sec']) : t === 2 ? ['pri'] : t === 1 ? ['sec'] : []);
 const meetsWant = (t, want, orig) => want.every((l) => tierLangs(t, orig).includes(l));
 const wantChip = (want, tip) => `<span class="tier t3"${tip ? ` title="${esc(tip)}"` : ''}>${wantLabel(want)}</span>`;
-// Hledaný formát (kodek) videa ('' = neřešit). Úrovně: 0 starší, 1 H.264, 2 H.265 / VP9, 3 AV1
+// Desired video format (codec) ('' = ignore). Tiers: 0 older, 1 H.264, 2 H.265 / VP9, 3 AV1.
 const CODEC_OPTS = [
   ['', t('codec.none.label'), t('codec.none.help')],
   ['hevc', 'H.265 / AV1', t('codec.hevc.help')],
@@ -64,7 +66,7 @@ function ago(tm) {
   return new Date(ts(tm)).toLocaleDateString(I18N.locale);
 }
 const fullDate = (t) => (t ? new Date(ts(t)).toLocaleString(I18N.locale) : '');
-// Posun CZ dabingu proti EN (offsetMs = korekce pro mkvmerge --sync: záporná → dabing se zpožďuje)
+// Czech dubbing offset relative to English (offsetMs = correction for mkvmerge --sync: negative → dubbing is delayed).
 const syncLag = (ms) => (ms < 0 ? t('sync.lags') : t('sync.leads'));
 const syncLagSentence = (ms) => (ms < 0 ? t('sync.lagsSentence') : t('sync.leadsSentence'));
 function syncWarnText(sy) {
@@ -74,6 +76,9 @@ function syncWarnText(sy) {
 const seedClass = (n) => (n == null ? '' : n >= 20 ? 'good' : n >= 8 ? 'ok' : 'low');
 const lsGet = (k, d) => { try { const v = localStorage.getItem('updaterr.' + k); return v == null ? d : JSON.parse(v); } catch { return d; } };
 const lsSet = (k, v) => { try { localStorage.setItem('updaterr.' + k, JSON.stringify(v)); } catch { /* soukromé okno */ } };
+// Přepsat obsah prvku jen při změně: stejné HTML by při každém obnovení zahodilo fokus, označený text i posun
+// uvnitř prvku. Vrací, jestli se přepisovalo. Jen pro prvky, do kterých jinudy nic nezapisuje.
+const setHtml = (el, html) => { if (el._html === html) return false; el._html = html; el.innerHTML = html; return true; };
 
 async function api(method, path, body) {
   const res = await fetch('api/' + path, {
@@ -82,7 +87,7 @@ async function api(method, path, body) {
     body: body ? JSON.stringify(body) : undefined,
   });
   const data = await res.json().catch(() => ({}));
-  if (!res.ok) throw new Error(data.error || t('err.server', { status: res.status }));
+  if (!res.ok) throw Object.assign(new Error(data.error || t('err.server', { status: res.status })), { status: res.status });
   return data;
 }
 
@@ -108,7 +113,7 @@ function confirmDialog({ title, text, ok = t('common.confirm'), danger = false }
   return new Promise((resolve) => dlg.addEventListener('close', () => resolve(dlg.returnValue === 'ok'), { once: true }));
 }
 
-// Tlačítko během akce: zablokovat a ukázat točící ikonu
+// While an action is running, disable the button and show a spinning icon.
 async function busy(btn, fn, label) {
   if (!btn || btn.disabled) return;
   const html = btn.innerHTML;
@@ -117,14 +122,14 @@ async function busy(btn, fn, label) {
   try { await fn(); } catch (e) { toast(e.message, { error: true }); } finally { if (btn.isConnected) { btn.disabled = false; btn.innerHTML = html; } }
 }
 
-// Statické texty z index.html (data-i18n = text, data-i18n-<atribut> = atribut)
+// Static text in index.html (data-i18n = text, data-i18n-<attribute> = attribute).
 function applyStaticI18n() {
   $$('[data-i18n]').forEach((el) => { el.textContent = t(el.dataset.i18n); });
   for (const a of ['title', 'aria-label', 'placeholder']) $$(`[data-i18n-${a}]`).forEach((el) => el.setAttribute(a, t(el.getAttribute(`data-i18n-${a}`))));
 }
 applyStaticI18n();
 
-// --- Stav ----------------------------------------------------------------------
+// --- State ----------------------------------------------------------------------
 const S = {
   tab: 'proposals',
   ov: null,
@@ -134,28 +139,27 @@ const S = {
   log: [],
   settings: null,
   draft: {},
-  last: {},              // poslední vykreslená data (bez zbytečného překreslování)
+  last: {},              // last rendered data (avoid unnecessary re-rendering)
   propFilter: lsGet('propFilter', 'all'),
   lib: { q: '', app: lsGet('lib.app', ''), tier: '', status: '', watched: false, desync: false, unverified: false, wrong: false, sort: lsGet('lib.sort', { key: 'tier', dir: 1 }), limit: 200 },
   backups: null,
   grabbing: {},          // návrh → guid kandidáta, jehož schválení z tohohle okna ještě běží
-  bkDraft: {},           // rozepsaná retence záloh (nepřepisovat při obnovení)
   logLevel: 'all',
   logQ: '',
   act: { f: lsGet('act.f', 'all'), q: '', open: new Set(), limit: 60 },
-  drawer: null,          // klíč otevřené položky
-  highlight: null,       // návrh k zvýraznění (#p=…)
+  drawer: null,          // key of the open item
+  highlight: null,       // proposal to highlight (#p=…)
 };
 const TABS = ['proposals', 'library', 'activity', 'backups', 'log', 'settings'];
 
-// --- Navigace ------------------------------------------------------------------
+// --- Navigation ------------------------------------------------------------------
 function route() {
   const h = location.hash.replace(/^#\/?/, '');
   const m = h.match(/^p=(\w+)/);
   if (m) { openProposal(m[1], false); return; }
   showTab(TABS.includes(h) ? h : 'proposals', false);
 }
-// Otevřít konkrétní návrh: filtr typu ho nesmí schovat
+// Open a specific proposal: the type filter must not hide it.
 function openProposal(id, push = true) {
   S.highlight = id;
   S.propFilter = 'all';
@@ -174,7 +178,7 @@ function showTab(tab, push = true) {
 $('#tabs').addEventListener('click', (e) => { const b = e.target.closest('button[data-tab]'); if (b) showTab(b.dataset.tab); });
 window.addEventListener('hashchange', route);
 
-// --- Vzhled ---------------------------------------------------------------------
+// --- Appearance ---------------------------------------------------------------------
 const currentTheme = () => document.documentElement.dataset.theme || (matchMedia('(prefers-color-scheme: light)').matches ? 'light' : 'dark');
 function applyThemeIcon() { $('#theme').innerHTML = icon(currentTheme() === 'dark' ? 'sun' : 'moon'); }
 $('#theme').addEventListener('click', () => {
@@ -185,18 +189,18 @@ $('#theme').addEventListener('click', () => {
 });
 applyThemeIcon();
 
-// Přepínač vzhledu: server podle cookie `ui` posílá nový web (public/) nebo původní z v1.3.0 (public-classic/).
-// Je to volba prohlížeče, ne nastavení aplikace – data ani API se neliší.
+// Appearance switch: the server uses the `ui` cookie to serve the new site (public/) or the original v1.3.0 site (public-classic/).
+// This is a browser preference, not an app setting – data and API remain the same.
 $('#ui-switch')?.addEventListener('click', () => {
   document.cookie = `ui=classic; path=/; max-age=31536000; samesite=lax`;
   location.reload();
 });
 
-// --- Stavový řádek ----------------------------------------------------------------
+// --- Status bar ----------------------------------------------------------------
 function renderPulse() {
   const ov = S.ov;
   if (!ov) return;
-  // Pod 1100 px mají záložky jen ikonu – počet patří i do jména tlačítka (aria-label)
+  // Below 1100 px tabs show only an icon – include the count in the button name (aria-label).
   const cnt = (id, n) => {
     const el = $(id);
     el.hidden = !n;
@@ -221,12 +225,12 @@ function renderPulse() {
     ? `${icon('alert')}<span>${t('banner.setup')}</span> <a href="#settings" data-act="tab" data-tab="settings">${t('nav.settings')} → ${t('settings.lang.title')}</a>`
     : ov.readOnly ? `${icon('eye')}<span>${t('banner.readOnly')}</span>` : '';
   banner.hidden = !msg;
-  if (banner.innerHTML !== msg) banner.innerHTML = msg;
+  setHtml(banner, msg);
   $('#pulse').title = t('pulse.lastSync', { ago: ago(ov.lastSync) });
   renderUpdBtn();
 }
 
-// --- Nová verze a seznam změn (GET /api/updates, src/updates.js) -----------------------
+// --- New version and changelog (GET /api/updates, src/updates.js) -----------------------
 S.upd = null;
 function renderUpdBtn() {
   const u = S.ov?.update;
@@ -265,7 +269,7 @@ function renderWhatsNew() {
       </div>`
     : `<p class="upd-state ok">${icon('check')}<span>${t('updates.upToDate', { current: esc(u.current) })}</span></p>`;
   const meta = u.enabled ? `<p class="upd-meta">${u.checkedAt ? t('updates.checked', { ago: ago(u.checkedAt) }) : t('updates.neverChecked')}${u.error ? ` · ${esc(t('updates.error', { error: u.error }))}` : ''}</p>` : '';
-  // Starší než nainstalovaná verze jsou sbalené – otevřené je jen to, co je nové, a to, co právě běží
+  // Versions older than the installed version are collapsed – only new versions and the running version are expanded.
   const list = u.releases.length
     ? u.releases.map(relHtml).join('')
     : `<p class="upd-meta">${t('updates.empty')} <a href="${esc(u.repoUrl)}" target="_blank" rel="noopener noreferrer">${t('updates.allReleases')}</a></p>`;
@@ -280,20 +284,27 @@ async function openWhatsNew() {
 }
 
 // ===================================================================================
-// Návrhy
+// Proposals
 // ===================================================================================
+// Donor z Usenetu nemá seedy – místo nich se ukazuje stáří. Výměna celého souboru zůstává, jak byla.
+const hasUsenet = (c) => (c.parts || []).some((x) => x.protocol === 'usenet');
+const usenetDonor = (c) => c.seeders == null && ((c.kind === 'merge' && c.protocol === 'usenet') || c.donor?.protocol === 'usenet');
+const seedCell = (c, label) => (usenetDonor(c)
+  ? `<span class="num">${c.ageDays ?? '–'}</span><small>${t('option.usenetAge')}</small>`
+  : `<span class="seeds ${seedClass(c.seeders)}">${c.seeders ?? '–'}</span><small>${label}</small>`);
+
 function kindBadge(c) {
-  const setChip = c.set ? `<span class="chip">${icon('layers')}${t('kind.set', { count: c.parts?.length || 1 })}</span>` : '';
-  if (c.kind === 'merge') return `<span class="chip accent">${icon('merge')}${t(c.altAudio ? 'kind.mergeAlt' : 'kind.merge', { lang: langLabel(c.mergeLang) })}</span>${setChip}`;
+  const setChip = c.set ? `<span class="chip">${icon('layers')}${t(c.kind === 'merge' && hasUsenet(c) ? 'kind.set.usenet' : 'kind.set', { count: c.parts?.length || 1 })}</span>` : '';
+  if (c.kind === 'merge') return `<span class="chip accent">${icon('merge')}${t(c.altAudio ? 'kind.mergeAlt' : 'kind.merge', { lang: esc(langLabel(c.mergeLang)) })}</span>${setChip}`;
   if (c.set) return setChip;
   if (c.seasons?.length > 1) return `<span class="chip">${icon('layers')}${t('kind.pack', { from: c.seasons[0], to: c.seasons[c.seasons.length - 1] })}</span>`;
   if (c.kind === 'codec') return `<span class="chip">${icon('zap')}${t('kind.codec')}</span>`;
-  if (c.kind === 'cutmatch') return `<span class="chip accent" title="${esc(t('kind.cutmatchTitle', { lang: langLabel(c.donor?.mergeLang) }))}">${icon('merge')}${t('kind.cutmatch', { lang: langLabel(c.donor?.mergeLang) })}</span>`;
+  if (c.kind === 'cutmatch') return `<span class="chip accent" title="${esc(t('kind.cutmatchTitle', { lang: langLabel(c.donor?.mergeLang) }))}">${icon('merge')}${t('kind.cutmatch', { lang: esc(langLabel(c.donor?.mergeLang)) })}</span>`;
   if (c.kind === 'repair') return `<span class="chip warn">${icon('alert')}${t('kind.repair')}</span>`;
   return c.kind === 'quality' ? `<span class="chip">${icon('up')}${t('kind.quality')}</span>` : `<span class="chip">${icon('sparkles')}${t('kind.language')}</span>`;
 }
 
-// Useknutý/poškozený soubor filmu (library.js truncationOf): soubor výrazně kratší než film
+// Truncated/damaged movie file (library.js truncationOf): a file significantly shorter than the movie.
 const truncText = (x) => t('trunc.text', { file: x.fileMin, runtime: x.runtimeMin });
 const truncTitle = () => t('trunc.title');
 
@@ -302,7 +313,7 @@ function poster(url, cls = 'poster') {
   return url ? `<img class="${cls}" loading="lazy" src="${esc(url)}" alt="" onerror="this.outerHTML=this.dataset.ph" data-ph="${esc(ph)}">` : ph;
 }
 
-// Guid kandidáta, který se právě schvaluje – ze serveru (i když schválení přišlo z Telegramu/ntfy), nebo z tohohle okna
+// GUID of the candidate being approved – from the server (even if approved through Telegram/ntfy) or this window.
 const approvingGuid = (p) => p.approving || S.grabbing[p.id] || null;
 
 function optionRow(p, c, i, pending) {
@@ -312,9 +323,9 @@ function optionRow(p, c, i, pending) {
     (c.badDonorId && pending ? `<button class="btn ghost sm o-retry" data-act="retrymerge" data-id="${esc(c.badDonorId)}" title="${esc(t('option.retryMergeTitle'))}">${icon('merge')}<span>${t('option.retryMerge')}</span></button>` : '');
   const warns = (c.warnings || []).map((w) => `<span class="warn-text">${icon('alert')}${esc(w)}</span>`).join('');
   const merge = c.kind === 'merge';
-  // U sady se seedy berou z nejslabšího torrentu, velikost se sčítá
+  // For a set, the seed count is taken from the torrent with the fewest seeds; sizes are added.
   const multiPart = c.set && c.parts?.length > 1;
-  // Návrh se právě schvaluje (ověření může trvat i minuty) – po překreslení nenabízet znovu „Stáhnout“
+  // Approval is in progress (verification can take minutes) – do not offer Download again after re-rendering.
   const approving = approvingGuid(p);
   const off = approving ? ' disabled' : '';
   const action = pending
@@ -329,16 +340,16 @@ function optionRow(p, c, i, pending) {
     </div>
     <div class="o-right">
       <div class="o-metrics">
-        <div class="m"><span class="seeds ${seedClass(c.seeders)}">${c.seeders ?? '–'}</span><small>${multiPart ? t('option.minSeeds') : t('option.seeds')}</small></div>
+        <div class="m">${seedCell(c, multiPart ? t('option.minSeeds') : t('option.seeds'))}</div>
         <div class="m"><span class="num">${gb(c.size)}</span><small>${merge ? t('option.toDownload') : multiPart || c.kind === 'cutmatch' ? t('option.total') : t('option.size')}</small></div>
-        <div class="m"><span>${esc(c.indexer)}</span><small>${c.ageDays != null ? t(multiPart ? 'option.oldest' : 'option.age', { n: c.ageDays }) : ''}</small></div>
+        <div class="m"><span>${esc(c.indexer)}</span><small>${c.ageDays != null && !usenetDonor(c) ? t(multiPart ? 'option.oldest' : 'option.age', { n: c.ageDays }) : ''}</small></div>
       </div>
       <div class="o-actions">${action}</div>
     </div>
   </div>`;
 }
 
-// "2. série: CZ + EN" / "1., 3.–5. série: EN" – stav ostatních sérií seriálu (návrh se jich netýká)
+// "Season 2: CZ + EN" / "Seasons 1, 3–5: EN" – status of the other seasons (not covered by the proposal).
 function otherSeasonsNote(list, orig) {
   if (!list?.length) return '';
   const byTier = new Map();
@@ -353,7 +364,7 @@ function otherSeasonsNote(list, orig) {
   return `<span class="sep"></span><span title="${t('proposals.otherSeasonsTitle')}">${esc(parts.join(' · '))}</span>`;
 }
 
-// Současný jazyk. S vybranými jazyky jen to, jestli je hledaný jazyk splněný ("CZ 4/8 ep."), skutečné stopy v tooltipu.
+// Current language. When languages are selected, show only whether the desired language is satisfied ("CZ 4/8 ep."); actual tracks appear in the tooltip.
 function currentChips(cur, it) {
   const tip = cur.audio ? t('proposals.audioTip', { audio: cur.audio }) : '';
   const want = it.want;
@@ -444,12 +455,12 @@ function renderProposals() {
   } else if (!shown.length) {
     body = `<div class="card empty"><h3>${t('proposals.noneInFilter')}</h3><p>${t('proposals.tryOtherFilter')}</p></div>`;
   } else {
-    // Všechny návrhy otevřené pod sebou: každý release má své tlačítko, nic se nerozklikává
+    // Show all proposals expanded in a list: each release has its own button; no expansion is needed.
     body = `<div class="plist">${shown.map(proposalCard).join('')}</div>`;
   }
 
-  // Při obnově drž na místě kartu, kterou má uživatel zrovna na očích (nové návrhy nad ní by jinak stránku posunuly).
-  // Jen čekající návrhy: schválený se přesune do Vyřízených na konec stránky – na jeho místo pak přijde další v pořadí.
+  // On refresh, keep the card currently in view at the same position (new proposals above it would otherwise shift the page).
+  // Pending proposals only: an approved proposal moves to the completed section at the end of the page, and the next proposal takes its place.
   let anchor = null;
   if (window.scrollY > 0) {
     const cards = [...el.querySelectorAll('article.proposal')].filter((c) => !c.closest('details.history'));
@@ -489,14 +500,14 @@ function renderProposals() {
 }
 
 // ===================================================================================
-// Knihovna
+// Library
 // ===================================================================================
 const STATUS = {
   ok: t('status.ok'), proposal: t('status.proposal'), unchecked: t('status.unchecked'), waiting: t('status.waiting'),
   ignored: t('status.ignored'), downloading: t('status.downloading'), searching: t('status.searching'), fixing: t('status.fixing'),
 };
 
-// Posunutý dabing, který se dá opravit hned (pro položku zrovna nic neběží)
+// Out-of-sync dubbing that can be fixed immediately (nothing is currently running for the item).
 const syncFixable = (i) => i.sync?.warn && !i.downloadId;
 
 function libFiltered() {
@@ -524,7 +535,7 @@ function libFiltered() {
   });
 }
 
-// U smíšené série: kolik epizod je na tom líp než nejhorší ("1/6 ep. EN")
+// For a mixed season: how many episodes are better than the worst episode ("1/6 ep. EN").
 function epsMixed(counts, tier) {
   if (!counts) return '';
   const total = counts.reduce((a, b) => a + b, 0);
@@ -546,7 +557,7 @@ function libRow(i) {
     : i.lastSearchedAt ? `<span title="${esc(fullDate(i.lastSearchedAt))}">${ago(i.lastSearchedAt)}</span>` : '<span class="muted">–</span>';
   return `<tr data-key="${esc(i.key)}" tabindex="0">
     <td class="hide-m">${i.poster ? `<img class="thumb" loading="lazy" src="${esc(i.poster)}" alt="" onerror="this.style.visibility='hidden'">` : '<div class="thumb"></div>'}</td>
-    <td class="t-name">${esc(i.label)}${i.originalLanguage && i.originalLanguage !== LANG.secName ? `<small>${t('common.original', { lang: esc(i.originalLanguage) })}</small>` : ''}${i.want ? `<small>${wantText(i.want)}</small>` : ''}${i.codec ? `<small>${codecText(i.codec)}</small>` : ''}${i.current.extraMissing?.length ? `<small>${t('library.extraMissing', { langs: i.current.extraMissing.map((x) => langLabel(x)).join(', ') })}</small>` : ''}${i.current.truncated ? `<small class="sync-warn" title="${esc(truncTitle())}">${icon('alert')}${esc(truncText(i.current.truncated))}</small>` : ''}${i.sync?.warn ? `<small class="sync-warn" title="${esc(t('library.syncTip', { ...LP, lag: syncLagSentence(i.sync.offsetMs).toLowerCase() }))}">${icon('alert')}${esc(syncWarnText(i.sync))}</small>` : ''}<small class="show-m"><span class="status s-${i.status}">${STATUS[i.status] || i.status}</span></small></td>
+    <td class="t-name">${esc(i.label)}${i.originalLanguage && i.originalLanguage !== LANG.secName ? `<small>${t('common.original', { lang: esc(i.originalLanguage) })}</small>` : ''}${i.want ? `<small>${wantText(i.want)}</small>` : ''}${i.codec ? `<small>${codecText(i.codec)}</small>` : ''}${i.current.extraMissing?.length ? `<small>${t('library.extraMissing', { langs: esc(i.current.extraMissing.map((x) => langLabel(x)).join(', ')) })}</small>` : ''}${i.current.truncated ? `<small class="sync-warn" title="${esc(truncTitle())}">${icon('alert')}${esc(truncText(i.current.truncated))}</small>` : ''}${i.sync?.warn ? `<small class="sync-warn" title="${esc(t('library.syncTip', { ...LP, lag: syncLagSentence(i.sync.offsetMs).toLowerCase() }))}">${icon('alert')}${esc(syncWarnText(i.sync))}</small>` : ''}<small class="show-m"><span class="status s-${i.status}">${STATUS[i.status] || i.status}</span></small></td>
     <td>${tierChip(i.current.tier, i.originalLanguage)}${epsBar(i.current.tierCounts)}</td>
     <td class="hide-m"><div class="audio" title="${esc(i.current.audio)}">${esc(i.current.audio)}${i.current.audioSource === 'nazev' ? ` <span class="chip warn">${t('common.guess')}</span>` : ''}${i.current.audioSource === 'poslech' ? ` <span class="chip ok" title="${esc(t('library.tagTip', { tag: i.current.tagAudio || '?' }))}">${t('library.bySpeech')}</span>` : heard(i) ? ` <span class="heard" title="${esc(t('library.heardTip'))}">${icon('headphones')}</span>` : ''}</div></td>
     <td class="hide-m nowrap">${esc(i.current.quality)}${i.current.vcodecName && i.current.vcodecName !== '?' ? `<small class="muted">${esc(i.current.vcodecName)}</small>` : ''}</td>
@@ -559,11 +570,11 @@ function libRow(i) {
   </tr>`;
 }
 
-// --- Hromadná kontrola a poslech ----------------------------------------------------
-// Ověřeno poslechem (pro aktuální soubory)
+// --- Bulk checking and listening ----------------------------------------------------
+// Verified by listening (for current files).
 const heard = (i) => Boolean(i.langCheck && !i.langCheck.error);
 
-// Odhad délky poslechu: průměr z už ověřených položek (film ~1 soubor, série 3 epizody)
+// Estimated listening duration: average of previously verified items (movie ~1 file, season 3 episodes).
 function listenSec(items) {
   const avg = (app, dflt) => {
     const ms = S.items.filter((i) => i.app === app && heard(i) && i.langCheck.ms).map((i) => i.langCheck.ms);
@@ -580,7 +591,7 @@ function duration(sec) {
   return h < 10 ? `${(Math.round(h * 2) / 2).toLocaleString(I18N.locale)} h` : t('count.hours', { count: Math.round(h) });
 }
 
-// Pruh v Knihovně: kolik je ověřeno poslechem a průběh hromadného poslechu
+// Library bar: how many items were verified by listening and bulk listening progress.
 function renderListen(scope) {
   const el = $('#lib-listen');
   if (!el) return;
@@ -607,7 +618,7 @@ function renderListen(scope) {
       : done < scope.length ? `<button class="btn sm ghost" data-act="lunverified" aria-pressed="${S.lib.unverified}">${S.lib.unverified ? t('listen.showAll') : t('listen.showUnverified')}</button>` : ''}`;
 }
 
-// Dialog hromadné kontroly – vrací zvolenou akci, nebo null
+// Bulk check dialog – returns the selected action or null.
 function bulkDialog() {
   const dlg = $('#bulk');
   const scope = S.items.filter((i) => !S.lib.app || i.app === S.lib.app);
@@ -660,7 +671,7 @@ function renderLibrary(full = true) {
   const watched = scope.filter((i) => i.watch).length;
   const desync = scope.filter((i) => i.sync?.warn).length;
   const sc = S.ov?.syncCheck || {};
-  // Měří se jen soubory s CZ i EN ověřenými ze stop (ne odhad z názvu, ne české dílo jen s CZ)
+  // Only measure files with CZ and EN confirmed from audio tracks (not guessed from the name, and not Czech titles with only CZ).
   const measurable = scope.filter((i) => i.syncable).length;
   const measured = scope.filter((i) => i.syncable && i.sync).length;
   const list = libFiltered();
@@ -680,7 +691,6 @@ function renderLibrary(full = true) {
         </div>
       </div>
       <div class="stats" id="lib-stats"></div>
-      <div class="dist" id="lib-dist"></div>
       <div class="listen" id="lib-listen" hidden></div>
       <div class="toolbar" style="margin-bottom:12px">
         <label class="search"><span class="sr-only">${t('common.search')}</span>${icon('search')}<input class="input" id="lib-q" type="search" placeholder="${t('library.searchPlaceholder')}" value="${esc(L.q)}"></label>
@@ -705,7 +715,7 @@ function renderLibrary(full = true) {
     $('#lib-status').addEventListener('change', (e) => { L.status = e.target.value; L.limit = 200; renderLibrary(false); });
   }
 
-  // Jak daleko je knihovna od cíle – věta a pruh, který je zároveň filtr
+  // How far the library is from its goal – a summary and a bar that also serves as a filter.
   const props = scope.filter((i) => i.status === 'proposal').length;
   const wrong = scope.filter((i) => i.langFixable).length;
   const unheard = S.ov?.speech ? scope.filter((i) => !heard(i)).length : 0;
@@ -725,7 +735,6 @@ function renderLibrary(full = true) {
     </div>
     <div class="attn" role="group" aria-label="${t('library.attnLabel')}">${attn.filter((x) => x[3] || x[1]).map(([act, on, label, n, cls]) => `<button type="button" class="attn-chip ${cls}" data-act="${act}" aria-pressed="${Boolean(on)}">${esc(label)} <b>${n}</b></button>`).join('')}
       <span class="muted small attn-sync" title="${esc(sc.checking ? t('library.measuringNow', { name: sc.checking }) : sc.enabled === false ? t('library.stat.syncOff') : t('library.stat.syncInfo', LP))}">${measurable ? t('library.stat.measured', { n: measured, total: measurable }) : ''}</span></div>`;
-  $('#lib-dist').innerHTML = '';
   $$('#lib-table th[data-sort]').forEach((th) => {
     th.innerHTML = th.textContent.replace(/[↑↓]/g, '').trim() + (L.sort.key === th.dataset.sort ? ` <span class="arrow">${L.sort.dir > 0 ? '↑' : '↓'}</span>` : '');
     th.setAttribute('aria-sort', L.sort.key === th.dataset.sort ? (L.sort.dir > 0 ? 'ascending' : 'descending') : 'none');
@@ -742,14 +751,14 @@ function renderLibrary(full = true) {
   more.innerHTML = `<button class="btn ghost" data-act="lmore">${t('library.more', { n: Math.min(200, list.length - L.limit) })}</button>`;
 }
 
-// --- Detail položky ---------------------------------------------------------------
+// --- Item details ---------------------------------------------------------------
 const STAT_LABELS = {
   total: t('drawer.stat.total'), notBetter: t('drawer.stat.notBetter'), dead: t('drawer.stat.dead'), junk: t('drawer.stat.junk'), rejected: t('drawer.stat.rejected'),
   res: t('drawer.stat.res'), size: t('drawer.stat.size'), ignored: t('drawer.stat.ignored'), notPack: t('drawer.stat.notPack'), multiSeason: t('drawer.stat.multiSeason'),
 };
 
-// Výsledek ověření jazyka poslechem (whisper) v detailu položky
-// Kódy jazyků (ISO 639-1) → název v jazyce UI; 'other' = jazyk mimo tabulku
+// Language verification by listening (Whisper) result in item details.
+// Language codes (ISO 639-1) → name in the UI language; 'other' = language not in the table.
 const LANG_NAME = (code) => (code === 'other' ? t('langcheck.otherLang') : code ? langName(code) : null);
 function langCheckHtml(it) {
   if (!S.ov?.speech) return '';
@@ -770,7 +779,7 @@ function langCheckHtml(it) {
     <div style="margin-top:10px;display:flex;gap:8px;flex-wrap:wrap">${btn}${it.langFixable && !['fixing', 'downloading'].includes(it.status) ? `<button class="btn sm primary" data-act="langfix" data-key="${esc(it.key)}" title="${esc(t('langfix.btnTitle'))}">${icon('zap')}${t('langfix.btn')}</button>` : ''}</div></div>`;
 }
 
-// Donory, se kterými sloučení zvuku neprošlo – znovu se nestahují (ani pod jiným indexerem / magnetem)
+// Donors whose audio merge failed – do not download again (even from another indexer / magnet).
 function badDonorsHtml(it) {
   if (!it.badDonors?.length) return '';
   return `<div class="d-sec"><h4>${t('badDonors.title')}</h4>
@@ -781,7 +790,7 @@ function badDonorsHtml(it) {
       <button class="btn ghost sm" data-act="unbaddonor" data-id="${esc(b.id)}" title="${esc(t('badDonors.unblockTitle'))}">${t('badDonors.unblock')}</button></li>`).join('')}</ul></div>`;
 }
 
-// Co s položkou udělat dál – jedna doporučená akce nahoře v detailu (nic, když je všechno v pořádku)
+// What to do with the item next – one recommended action at the top of the details (none when everything is fine).
 function nextStep(it) {
   const busyNow = ['fixing', 'downloading'].includes(it.status);
   const prop = S.proposals.find((p) => p.status === 'pending' && (p.itemKeys || [p.itemKey]).includes(it.key));
@@ -798,13 +807,15 @@ function renderDrawer() {
   const d = $('#drawer');
   const it = S.items.find((x) => x.key === S.drawer);
   if (!S.drawer || !it) { closeDrawer(); return; }
-  const focused = document.activeElement?.dataset?.act;
+  // Celá sada data-* atributů: data-act sdílí všechna tlačítka skupiny, fokus by přeskočil na první z nich
+  const focused = Object.entries(document.activeElement?.dataset || {})
+    .map(([k, v]) => `[data-${k.replace(/[A-Z]/g, (m) => `-${m.toLowerCase()}`)}="${CSS.escape(v)}"]`).join('');
   const c = it.current;
   const lr = it.lastResult;
   const w = it.watch;
   const st = S.settings?.settings || {};
   const breakdown = lr?.stats ? Object.entries(lr.stats).filter(([k, v]) => v && STAT_LABELS[k]).map(([k, v]) => `<span class="chip">${v} ${STAT_LABELS[k]}</span>`).join('') : '';
-  d.innerHTML = `
+  const redrawn = setHtml(d, `
     <div class="d-hero">
       ${poster(it.poster)}
       <div>
@@ -842,9 +853,9 @@ function renderDrawer() {
       <div class="d-sec">
         <h4>${t('drawer.want')}</h4>
         <div class="segmented" role="group" aria-label="${t('drawer.want')}">
-          ${WANT_OPTS.map(([v, label, help]) => `<button data-act="dwant" data-key="${esc(it.key)}" data-langs="${v}" title="${esc(help)}" aria-pressed="${(it.want?.join(',') || 'pri,sec') === v}">${label}</button>`).join('')}
+          ${WANT_OPTS.map(([v, label, help]) => `<button data-act="dwant" data-key="${esc(it.key)}" data-langs="${v}" title="${esc(help)}" aria-pressed="${(it.wantOverride?.join(',') || 'default') === v}">${label}</button>`).join('')}
         </div>
-        <p class="muted small" style="margin:8px 0 0">${esc(WANT_OPTS.find(([v]) => v === (it.want?.join(',') || 'pri,sec'))[2])}.${it.app === 'sonarr' ? ` ${t('drawer.wantSeries')}` : ''}</p>
+        <p class="muted small" style="margin:8px 0 0">${esc(WANT_OPTS.find(([v]) => v === (it.wantOverride?.join(',') || 'default'))[2])}.${it.app === 'sonarr' ? ` ${t('drawer.wantSeries')}` : ''}</p>
       </div>
       ${it.current?.langs?.length ? `<div class="d-sec">
         <h4>${t('drawer.altAudio')}</h4>
@@ -877,8 +888,8 @@ function renderDrawer() {
           ? `<button class="btn ghost" data-act="unignore" data-key="${esc(it.key)}">${t('drawer.unignore')}</button>`
           : `<button class="btn ghost danger" data-act="ignore" data-key="${esc(it.key)}">${icon('ban')}${t('drawer.ignore')}</button>`}
       </div>
-    </div>`;
-  if (focused) $(`[data-act="${focused}"]`, d)?.focus();
+    </div>`);
+  if (redrawn && focused) $(focused, d)?.focus();
 }
 function syncSection(it) {
   const sy = it.sync;
@@ -917,7 +928,12 @@ function syncSection(it) {
     </div>`}
   </div>`;
 }
-function openDrawer(key) {
+// Vrací, jestli se detail otevřel (položka existuje)
+async function openDrawer(key) {
+  // Položka přibyla až po načtení seznamu (nový film hned s návrhem) – nejdřív ji načíst. Bez ní by se vysunul
+  // prázdný panel nebo detail naposledy otevřené položky, jehož tlačítka by platila pro ni.
+  if (!S.items.some((x) => x.key === key)) S.items = await api('GET', 'items').catch(() => S.items);
+  if (!S.items.some((x) => x.key === key)) return false;
   S.drawer = key;
   renderDrawer();
   $('#drawer-backdrop').hidden = false;
@@ -925,6 +941,7 @@ function openDrawer(key) {
   d.classList.add('open');
   d.setAttribute('aria-hidden', 'false');
   setTimeout(() => $('.d-close', d)?.focus(), 60);
+  return true;
 }
 function closeDrawer() {
   if (!S.drawer && !$('#drawer').classList.contains('open')) return;
@@ -939,7 +956,7 @@ function closeDrawer() {
 $('#drawer-backdrop').addEventListener('click', closeDrawer);
 
 // ===================================================================================
-// Aktivita
+// Activity
 // ===================================================================================
 const DL_STEPS = [t('activity.step.sent'), t('activity.step.download'), t('activity.step.import'), t('activity.step.langCheck')];
 const MERGE_STEPS = [t('activity.step.downloadAudio'), t('activity.step.checkTracks'), t('activity.step.import'), t('activity.step.verify')];
@@ -953,7 +970,7 @@ function stepIndex(j) {
   if (j.type === 'syncfix') {
     const m = { queued: 0, importing: 2, blocked: 2, done: 4 };
     if (j.state in m) return m[j.state];
-    return j.results?.length || j.phase === 'fix' || /vytvářím|ověřuji/.test(j.message || '') ? 1 : 0; // text jen u starších záznamů
+    return j.results?.length || j.phase === 'fix' || /vytvářím|ověřuji/.test(j.message || '') ? 1 : 0; // text only for older records
   }
   const merge = j.type === 'merge';
   const map = merge
@@ -968,7 +985,7 @@ const jobSteps = (j) => (j.type === 'syncfix' ? SYNCFIX_STEPS : j.type === 'merg
 const jobKind = (j) => (j.active ? 'run' : j.state === 'done' ? 'done' : 'bad');
 const jobEnd = (j) => j.finishedAt || j.grabbedAt;
 const hhmm = (tm) => new Date(ts(tm)).toLocaleTimeString(I18N.locale, { hour: 'numeric', minute: '2-digit' });
-// Zbývající čas z Radarru/Sonarru ("1.06:54:44") → "1 d 7 h"
+// Remaining time from Radarr/Sonarr ("1.06:54:44") → "1 d 7 h".
 function timeLeft(s) {
   const m = String(s).match(/^(?:(\d+)\.)?(\d+):(\d+):(\d+)/);
   if (!m) return s;
@@ -977,7 +994,7 @@ function timeLeft(s) {
   return d ? `${D}${h ? ` ${H}` : ''}` : h ? `${H}${min ? ` ${t('time.dur.min', { n: min })}` : ''}` : t('time.dur.min', { n: Math.max(1, min) });
 }
 
-// Opakované pokusy (retryOf) tvoří jednu řadu: v seznamu je jen poslední pokus, starší jsou v detailu
+// Retries (retryOf) form a single chain: only the latest attempt is listed; earlier attempts appear in the details.
 function jobChains(jobs) {
   const byId = new Map(jobs.map((j) => [j.id, j]));
   const chains = new Map();
@@ -999,7 +1016,7 @@ function jobBadge(j) {
   return `<span class="j-ic ${cls}" title="${esc(STATE_LABEL[j.state] || j.state)}">${icon(ic)}</span>`;
 }
 
-// Druhý řádek: co se právě děje / jak to dopadlo
+// Second line: current activity / outcome.
 function jobSub(j) {
   if (j.active) return `<span class="j-sub"><span class="state s-${j.state}">${STATE_LABEL[j.state] || j.state}</span>${j.message ? ` · ${esc(j.message)}` : ''}</span>`;
   if (j.state === 'done') {
@@ -1014,7 +1031,7 @@ function jobSub(j) {
   return `<span class="j-sub ${j.state === 'cancelled' ? '' : 'bad'}">${esc(j.message || STATE_LABEL[j.state] || j.state)}</span>`;
 }
 
-// Pravá část řádku: průběh u běžících, změna jazyka u hotových
+// Right side of the row: progress for running jobs, language change for completed jobs.
 function jobSide(j) {
   if (j.active) {
     const pct = Math.round((j.progress || 0) * 100);
@@ -1084,7 +1101,7 @@ function jobDetail(j, tries) {
       ${kind}
       ${j.first ? `<span>${t('activity.noFileYet')}</span>` : `<span>${tierChip(j.prev?.tier)} ${esc(j.prev?.quality || '')}</span>`}${icon('arrow')}<span>${result} ${esc(j.result?.quality || (merge ? j.prev?.quality : c.quality) || '')}</span>
       ${c.indexer ? `<span>${esc(c.indexer)}</span>` : ''}
-      ${c.seeders != null ? `<span class="seeds ${seedClass(c.seeders)}">${c.seeders} ${t('option.seeds')}</span>` : ''}
+      ${c.seeders != null ? `<span class="seeds ${seedClass(c.seeders)}">${c.seeders} ${t('option.seeds')}</span>` : usenetDonor(c) && c.ageDays != null ? `<span>${t('activity.usenetAge', { n: c.ageDays })}</span>` : ''}
       <span>${gb(j.size || c.size)}</span>
       <span title="${esc(fullDate(j.grabbedAt))}">${t('activity.sent', { ago: ago(j.grabbedAt) })}</span>
       ${!j.active && j.finishedAt ? `<span title="${esc(fullDate(j.finishedAt))}">${t('activity.finished', { ago: ago(j.finishedAt) })}</span>` : ''}
@@ -1139,10 +1156,10 @@ function renderActivity(full = true) {
   const run = shown.filter((c) => c.j.active);
   const hist = shown.filter((c) => !c.j.active).sort((a, b) => jobEnd(b.j) - jobEnd(a.j));
   let html = '';
-  // Co čeká na uživatele: nedávno nevyšlo, pro položku teď nic neběží a pořád jí něco chybí
+  // Items needing user attention: a recent failure, nothing running for the item, and something is still missing.
   const left = new Set(S.needLeft || []);
   const busyKeys = new Set(chains.filter((c) => c.j.active).map((c) => c.j.itemKey));
-  const latest = new Map(); // poslední pokus u každé položky (bez ohledu na filtr)
+  const latest = new Map(); // latest attempt for each item (regardless of filter)
   for (const c of chains.filter((x) => !x.j.active).sort((x, y) => jobEnd(y.j) - jobEnd(x.j))) if (!latest.has(c.j.itemKey)) latest.set(c.j.itemKey, c);
   const need = (A.f === 'all' || A.f === 'bad') ? [...latest.values()].filter((c) => {
     const it = S.items.find((i) => i.key === c.j.itemKey);
@@ -1182,7 +1199,7 @@ function renderActivity(full = true) {
 }
 
 // ===================================================================================
-// Zálohy
+// Backups
 // ===================================================================================
 const DAY_MS = 86400e3;
 const fmtDate = (tm) => new Date(tm).toLocaleDateString(I18N.locale);
@@ -1194,12 +1211,13 @@ function bkExpiry(b) {
   if (b.active) return `<span class="muted">${t('backups.expiry.active')}</span>`;
   if (S.backups?.deleteVerified && b.keep === 'auto' && b.check?.status === 'pending') return `${t('backups.expiry.afterVerify')}${b.expiresAt ? ` <span class="muted">(${t('backups.expiry.latest', { date: fmtDate(b.expiresAt) })})</span>` : ''}`;
   if (!b.expiresAt) return '<span class="muted">–</span>';
-  const days = Math.ceil((b.expiresAt - Date.now()) / DAY_MS);
-  const when = days <= 0 ? t('backups.expiry.nextCleanup') : days === 1 ? t('time.tomorrow') : t('time.inDays', { count: days });
+  // Podle kalendářních dní: co vyprší dnes večer, je „dnes“, ne „zítra“
+  const days = calendarDays(b.expiresAt);
+  const when = ts(b.expiresAt) <= Date.now() ? t('backups.expiry.nextCleanup') : days === 0 ? t('time.today').toLocaleLowerCase(I18N.locale) : days === 1 ? t('time.tomorrow') : t('time.inDays', { count: days });
   return `<span title="${esc(fullDate(b.expiresAt))}">${fmtDate(b.expiresAt)} <span class="muted">(${when})</span></span>${b.keep === 'custom' ? ` <span class="chip xs">${t('backups.customDate')}</span>` : ''}`;
 }
 
-// Sloučilo se? Stav úlohy a ověření výsledku v knihovně proti záloze (backups.js)
+// Was the merge successful? Job status and library result verification against the backup (backups.js).
 function bkCheckChip(b) {
   const c = b.check || {};
   const fix = b.type === 'syncfix';
@@ -1218,7 +1236,7 @@ function bkCheckDetail(b) {
   return `<ul class="results bk-issues">${issues.map((i) => `<li class="bad">${icon('alert')}<span>${i.file ? `<span class="mono">${esc(i.file)}</span>: ` : ''}${esc(i.msg)}</span></li>`).join('')}${notes.map((n) => `<li class="muted">${icon('layers')}<span>${esc(n)}</span></li>`).join('')}</ul>`;
 }
 
-// Přidaný zvuk ze sloučení: „přidán CZ zvuk · E-AC3 5.1 · posun +980 ms“
+// Audio added by the merge: "added CZ audio · E-AC3 5.1 · offset +980 ms".
 const CODEC_NAME = { ac3: 'AC3', eac3: 'E-AC3', dts: 'DTS', truehd: 'TrueHD', aac: 'AAC', flac: 'FLAC', opus: 'Opus', mp3: 'MP3', vorbis: 'Vorbis' };
 const chLabel = (n) => ({ 1: 'mono', 2: '2.0', 6: '5.1', 7: '6.1', 8: '7.1' })[n] || (n ? `${n} ch` : '');
 const offLabel = (ms) => `${ms > 0 ? '+' : ms < 0 ? '−' : ''}${Math.abs(ms) >= 1000 ? `${(Math.abs(ms) / 1000).toLocaleString(I18N.locale, { minimumFractionDigits: 1, maximumFractionDigits: 1 })} s` : `${Math.abs(ms)} ms`}`;
@@ -1270,9 +1288,6 @@ function backupCard(b) {
 function renderBackups() {
   const o = S.backups;
   if (!o) return;
-  const days = S.bkDraft.days ?? o.keepBackupDays;
-  const maxGB = S.bkDraft.maxGB ?? o.maxBackupGB;
-  const delVer = S.bkDraft.delVer ?? o.deleteVerified;
   const shared = o.size - o.exclusive;
   const toReview = o.backups.filter((b) => b.check?.status === 'review');
   const rest = o.backups.filter((b) => b.check?.status !== 'review');
@@ -1301,34 +1316,9 @@ function renderBackups() {
 async function loadBackups(force = false) {
   const o = await api('GET', 'backups');
   S.backups = o;
-  // Rozepsanou retenci nepřekreslovat (přišel by fokus i rozepsané číslo)
-  const editing = ['bk-days', 'bk-max'].includes(document.activeElement?.id);
-  if ((changed('backups', o) || force) && !editing) renderBackups();
-}
-
-async function saveRetention(btn) {
-  const o = S.backups;
-  const body = { keepBackupDays: Number(S.bkDraft.days ?? o.keepBackupDays), maxBackupGB: Number(S.bkDraft.maxGB ?? o.maxBackupGB), deleteVerified: Boolean(S.bkDraft.delVer ?? o.deleteVerified) };
-  // Prázdné pole by bylo Number('') = 0 = "smazat hned"
-  if ([S.bkDraft.days, S.bkDraft.maxGB].some((v) => String(v ?? 'x').trim() === '')
-    || ![body.keepBackupDays, body.maxBackupGB].every((n) => Number.isFinite(n) && n >= 0)) return toast(t('err.nonNegative'), { error: true });
-  return busy(btn, async () => {
-    const { removed } = await api('POST', 'backups/retention', { ...body, dryRun: true });
-    if (removed.length) {
-      const free = removed.reduce((s, r) => s + r.exclusive, 0);
-      const ok = await confirmDialog({
-        title: t('confirm.retention.title', { count: removed.length }),
-        text: t('confirm.retention.text', { list: removed.map((r) => `${r.label} (${{ age: t('confirm.retention.older'), verified: t('confirm.retention.verified'), size: t('confirm.retention.overLimit') }[r.why]})`).join(', '), size: free ? gb(free) : '0 GB' }),
-        ok: t('confirm.retention.ok'), danger: true,
-      });
-      if (!ok) return;
-    }
-    const r = await api('POST', 'backups/retention', body);
-    if (S.settings) S.settings.settings = r.settings;
-    S.bkDraft = {};
-    toast(r.removed.length ? t('toast.retentionDeleted', { count: r.removed.length }) : t('toast.retentionSaved'));
-    await loadBackups(true);
-  });
+  // Volné místo se porovnává tak, jak se ukazuje: v bajtech se mění pořád a stránka by se co půl minuty
+  // překreslila (zavřela by rozbalené soubory i otevřený výběr)
+  if (changed('backups', { ...o, disk: o.disk && [gb(o.disk.free), gb(o.disk.total)] }) || force) renderBackups();
 }
 
 // ===================================================================================
@@ -1348,21 +1338,21 @@ function renderLog(full = true) {
       <div class="log" id="log-list"></div>`;
     $('#log-q').addEventListener('input', (e) => { S.logQ = e.target.value; renderLog(false); });
   }
-  const q = S.logQ.trim().toLowerCase();
-  const list = S.log.filter((l) => (S.logLevel === 'all' || (S.logLevel === 'warn' ? l.level !== 'info' : l.level === 'error')) && (!q || l.msg.toLowerCase().includes(q)));
+  const q = fold(S.logQ.trim()); // bez diakritiky jako v Knihovně: „pelisky“ najde i „Pelíšky“
+  const list = S.log.filter((l) => (S.logLevel === 'all' || (S.logLevel === 'warn' ? l.level !== 'info' : l.level === 'error')) && (!q || fold(l.msg).includes(q)));
   const cnt = { all: S.log.length, warn: S.log.filter((l) => l.level !== 'info').length, error: S.log.filter((l) => l.level === 'error').length };
   $$('[data-act="loglevel"] .muted', el).forEach((x) => { x.textContent = cnt[x.parentElement.dataset.v] ?? ''; });
-  // Stejná zpráva několikrát po sobě = jeden řádek s počtem
+  // The same message repeated consecutively = one row with a count.
   const rows = [];
   for (const l of list) {
     const prev = rows.at(-1);
     if (prev && prev.l.level === l.level && prev.l.msg === l.msg) prev.n++;
     else rows.push({ l, n: 1 });
   }
-  // „Název položky: zpráva“ → název vede do detailu položky
+  // "Item name: message" → the name links to the item details.
   const byLabel = new Map((S.items || []).map((i) => [i.label, i.key]));
   const text = (msg) => {
-    const cut = msg.indexOf(': ');
+    const cut = labelCut(msg, (s) => byLabel.has(s));
     const key = cut > 0 ? byLabel.get(msg.slice(0, cut)) : null;
     return key ? `<button type="button" class="log-item" data-act="open" data-key="${esc(key)}">${esc(msg.slice(0, cut))}</button>${esc(msg.slice(cut))}` : esc(msg);
   };
@@ -1372,18 +1362,18 @@ function renderLog(full = true) {
 }
 
 // ===================================================================================
-// Nastavení
+// Settings
 // ===================================================================================
-// Sekce → skupiny → pole. Pole: k (klíč), label, help, unit, min/max/step,
-// kind ('choice' = karty s popisem, 'res' = rozsah rozlišení, 'list' = seznam oddělený čárkou),
-// dep (platí jen se zapnutým jiným polem), need (vyžaduje službu z .env), warn (riskantní volba), restart
+// Sections → groups → fields. Fields: k (key), label, help, unit, min/max/step,
+// kind ('choice' = cards with descriptions, 'res' = resolution range, 'list' = comma-separated list),
+// dep (applies only when another field is enabled), need (requires a service from .env), warn (risky option), restart
 const RES = [[480, '480p'], [576, '576p'], [720, '720p · HD'], [1080, '1080p · Full HD'], [2160, '2160p · 4K']];
 const TORRENT_KEYS = ['mergeDeleteDonor', 'qbitRemoveImported', 'seedRespectIndexer', 'qbitKeepTorrents'];
 const modeVals = (keys, get) => Object.fromEntries(keys.map((k) => [k, get(k)]));
-// Skupiny v menu nastavení – sekce jsou seřazené podle záměru, ne podle toho, jak vznikaly
+// Groups in the settings menu – sections are ordered by purpose, not by when they were created.
 const SET_GROUPS = [['look', t('settings.group.look')], ['dl', t('settings.group.dl')], ['files', t('settings.group.files')], ['sys', t('settings.group.sys')]];
-// Co s torrentem, který už není potřeba: jedna volba místo čtyř přepínačů, které šly nastavit proti sobě.
-// Volba nastaví klíče z `set`; `is` pozná, které volbě současné hodnoty odpovídají (žádné = starší vlastní kombinace).
+// What to do with a torrent that is no longer needed: one choice instead of four switches that could conflict.
+// The choice sets keys from `set`; `is` determines which choice matches the current values (none = older custom combination).
 const TORRENT_MODE = [
   ['now', t('settings.field.torrentMode.opt.now'), t('settings.field.torrentMode.opt.now.help'),
     { mergeDeleteDonor: true, qbitRemoveImported: true, seedRespectIndexer: false, qbitKeepTorrents: false },
@@ -1397,11 +1387,16 @@ const TORRENT_MODE = [
 ];
 const SETTINGS_UI = [
   { id: 'lang', grp: 'look', icon: 'mic', title: t('settings.lang.title'), lead: t('settings.lang.lead'),
-    meta: () => [setVal('language'), setVal('secondLanguage')].filter(Boolean).map((x) => String(x).toUpperCase()).join(' + '),
+    meta: () => [setVal('language'), setVal('secondLanguage')].filter(Boolean).map((x) => langLabel(x)).join(' + '),
     groups: [
       { title: t('settings.lang.group.dub'), live: 'ladder', fields: [
         { k: 'language', label: t('settings.field.language.label'), help: t('settings.field.language.help'), kind: 'lang' },
         { k: 'secondLanguage', label: t('settings.field.secondLanguage.label'), help: t('settings.field.secondLanguage.help'), kind: 'lang' },
+        { k: 'defaultWantedLanguages', label: t('settings.field.defaultWantedLanguages.label'), help: t('settings.field.defaultWantedLanguages.help'), kind: 'choice', options: [
+          ['both', t('settings.field.defaultWantedLanguages.both'), t('settings.field.defaultWantedLanguages.both.help')],
+          ['primary', t('settings.field.defaultWantedLanguages.primary'), t('settings.field.defaultWantedLanguages.primary.help')],
+        ] },
+        { k: 'originalCounts', label: t('settings.field.originalCounts.label'), help: t('settings.field.originalCounts.help') },
         { k: 'extraLanguages', label: t('settings.field.extraLanguages.label'), help: t('settings.field.extraLanguages.help'), kind: 'list' },
       ] },
       { title: t('settings.lang.group.local'), fields: [
@@ -1483,7 +1478,7 @@ const SETTINGS_UI = [
     meta: () => TORRENT_MODE.find((o) => o[4](modeVals(TORRENT_KEYS, setVal)))?.[1] || '',
     groups: [
       { title: t('settings.torrents.group.mode'), live: 'indexers', fields: [
-        { k: 'mergeDeleteDonor', keys: TORRENT_KEYS, kind: 'mode', need: 'qbit', label: t('settings.field.torrentMode.label'), help: t('settings.field.torrentMode.help'), options: TORRENT_MODE },
+        { k: 'mergeDeleteDonor', keys: TORRENT_KEYS, kind: 'mode', need: 'donor', label: t('settings.field.torrentMode.label'), help: t('settings.field.torrentMode.help'), options: TORRENT_MODE },
       ] },
       { title: t('settings.download.group.qbit'), live: 'stalls', fields: [
         { k: 'qbitStopStalled', label: t('settings.field.qbitStopStalled.label'), help: t('settings.field.qbitStopStalled.help'), need: 'qbit' },
@@ -1501,10 +1496,11 @@ const SETTINGS_UI = [
       { title: t('settings.first.group.arr'), fields: [
         { k: 'firstGrabCancelArr', label: t('settings.field.firstGrabCancelArr.label'), help: t('settings.field.firstGrabCancelArr.help'), dep: 'firstGrab' },
         { k: 'firstGrabFallback', label: t('settings.field.firstGrabFallback.label'), help: t('settings.field.firstGrabFallback.help'), dep: 'firstGrab' },
+        { k: 'firstGrabComplete', label: t('settings.field.firstGrabComplete.label'), help: t('settings.field.firstGrabComplete.help'), dep: 'firstGrab' },
       ] },
     ] },
   { id: 'merge', grp: 'files', icon: 'merge', title: t('settings.merge.title'), nav: t('settings.merge.nav'), lead: t('settings.merge.lead'),
-    master: { k: 'mergeEnabled', label: t('settings.field.mergeEnabled.label'), help: t('settings.field.mergeEnabled.help'), need: 'qbit' },
+    master: { k: 'mergeEnabled', label: t('settings.field.mergeEnabled.label'), help: t('settings.field.mergeEnabled.help'), need: 'donor' },
     groups: [
       { title: t('settings.merge.group.scope'), fields: [
         { k: 'mergeOnly', label: t('settings.field.mergeOnly.label'), help: t('settings.field.mergeOnly.help'), kind: 'choice', dep: 'mergeEnabled', options: [
@@ -1567,28 +1563,31 @@ const SETTINGS_UI = [
         { k: 'backupDeleteVerified', label: t('settings.field.backupDeleteVerified.label'), help: t('settings.field.backupDeleteVerified.help') },
       ] },
     ] },
+  { id: 'about', grp: 'sys', icon: 'info', title: t('settings.about.title'), lead: t('settings.about.lead'), meta: () => S.ov?.version || '' },
 ];
 const SET_FIELDS = SETTINGS_UI.flatMap((s) => [...(s.master ? [{ ...s.master, sec: s.id }] : []), ...(s.groups || []).flatMap((g) => g.fields.map((f) => ({ ...f, sec: s.id })))]);
 const SET_NEEDS = {
   qbit: [() => S.ov?.qbit && S.ov?.versions?.qbit, t('settings.need.qbit')],
+  // Slučování stop: stačí jeden klient, ze kterého se dá stáhnout donor
+  donor: [() => (S.ov?.qbit && S.ov?.versions?.qbit) || (S.ov?.nzbget && S.ov?.versions?.nzbget), t('settings.need.donor')],
   speech: [() => S.ov?.speech, t('settings.need.speech')],
   notify: [() => S.ov?.notify?.telegram || S.ov?.notify?.ntfy, t('settings.need.notify')],
 };
 const setVal = (k) => (k in S.draft ? S.draft[k] : S.settings.settings[k]);
 const setDef = (k) => S.settings.defaults?.[k];
 const keysOf = (f) => f.keys || (f.k2 ? [f.k, f.k2] : [f.k]);
-// Která volba složeného pole (kind: 'mode') odpovídá hodnotám z `get`; null = žádná (starší vlastní kombinace)
+// Which choice in a compound field (kind: 'mode') matches values from `get`; null = none (older custom combination).
 const modeOf = (f, get = setVal) => f.options.find((o) => o[4](modeVals(f.keys, get)))?.[0] ?? null;
-// Stav připojení pro souhrn „5/7“ v menu (stejné pořadí jako karty v sekci Připojení)
+// Connection status for the "5/7" menu summary (same order as cards in the Connections section).
 const connStates = () => {
   const ov = S.ov || {};
-  return [ov.radarr, ov.sonarr, ov.qbit && ov.versions?.qbit, ov.speech, ov.gpu?.lastCheck?.ok, ov.notify?.telegram, ov.notify?.ntfy].map(Boolean);
+  return [ov.radarr, ov.sonarr, ov.qbit && ov.versions?.qbit, ...(ov.nzbget ? [ov.versions?.nzbget] : []), ov.speech, ov.gpu?.lastCheck?.ok, ov.notify?.telegram, ov.notify?.ntfy].map(Boolean);
 };
 const needOk = (f) => !f.need || !!SET_NEEDS[f.need][0]();
 S.needLeft = lsGet('needLeft', []);
 S.setQ = '';
 S.setSec = lsGet('setSec', 'lang');
-S.seeding = null; // požadavky indexerů na seedování (GET /api/seeding) – načte se při prvním otevření Nastavení
+S.seeding = null; // indexer seeding requirements (GET /api/seeding) – load when Settings opens for the first time
 
 function fmtSetting(f, k, v) {
   if (f.kind === 'res') return `${v}p`;
@@ -1686,7 +1685,7 @@ function connRow(state, ic, name, detail, search) {
   </div>`;
 }
 
-// Stav grafické karty podle posledního ověření (při startu kontejneru a ručně v Nastavení)
+// GPU status from the latest check (on container startup and manually in Settings).
 function gpuConnRow(g) {
   const lc = g?.lastCheck;
   const env = (x) => `<span class="mono">${x}</span>`;
@@ -1695,6 +1694,29 @@ function gpuConnRow(g) {
   if (!lc) return connRow('off', 'zap', name, g.devices ? t('conn.gpu.untested') : t('conn.gpu.noDevice', { dev: env('/dev/dri') }), 'gpu vulkan');
   const bad = lc.steps.find((x) => !x.ok);
   return connRow(lc.ok ? 'ok' : 'err', 'zap', name, lc.ok ? t('conn.gpu.ok', { device: esc(lc.device) }) : `${esc(bad?.label || t('common.errorWord'))}: ${esc(bad?.detail || '')}`, 'gpu vulkan');
+}
+
+// Informace: verze a odkazy na projekt. Nic se tu nenastavuje, proto řádky bez polí.
+const REPO_URL = 'https://github.com/nechodom/updaterr';
+function aboutSection() {
+  const row = (key, ctl, vars) => {
+    const label = t(`settings.about.${key}.label`, vars);
+    const help = t(`settings.about.${key}.help`);
+    return `<div class="field" data-search="${esc(fold(`${label} ${help} ${t('settings.about.title')} github`))}"><div class="f-text"><span class="f-label">${esc(label)}</span><small>${esc(help)}</small></div><div class="f-ctl">${ctl}<span class="f-reset-space"></span></div></div>`;
+  };
+  // Adresu repozitáře posílá server v přehledu; jinou než na GitHubu nebrat
+  const sent = String(S.ov?.repoUrl || '');
+  const repo = sent.startsWith('https://github.com/') ? sent.replace(/\/+$/, '') : REPO_URL;
+  // README ve verzi, která běží (značka vX.Y.Z); bez známé verze z hlavní větve
+  const ref = S.ov?.version ? `v${encodeURIComponent(S.ov.version)}` : 'main';
+  const link = (path, text) => `<a class="btn sm" href="${esc(repo + path)}" target="_blank" rel="noopener noreferrer"><span>${text}</span>${icon('external')}</a>`;
+  return `<div class="set-group">
+    ${row('version', `<button type="button" class="btn sm" data-act="whatsnew">${icon('sparkles')}<span>${t('updates.title')}</span></button>`, { version: S.ov?.version || '' })}
+    ${row('repo', link('', 'GitHub'))}
+    ${row('docs', link(`/blob/${ref}/README${I18N.locale === 'cs' ? '.cs' : ''}.md`, 'README'))}
+    ${row('issues', link('/issues', 'Issues'))}
+    ${row('releases', link('/releases', 'Releases'))}
+  </div>`;
 }
 
 function connSection() {
@@ -1707,7 +1729,8 @@ function connSection() {
     <div class="conn-grid">
       ${arr(ov.radarr, 'Radarr', 'radarr')}
       ${arr(ov.sonarr, 'Sonarr', 'sonarr')}
-      ${connRow(!ov.qbit ? 'off' : v.qbit ? 'ok' : 'err', 'download', 'qBittorrent', !ov.qbit ? t('conn.qbitMissing', { env: env('QBIT_PASSWORD') }) : v.qbit ? t('conn.version', { v: esc(v.qbit) }) : t('conn.noResponse'), t('settings.merge.nav'))}
+      ${connRow(!ov.qbit ? 'off' : v.qbit ? 'ok' : 'err', 'download', 'qBittorrent', !ov.qbit ? t(ov.nzbget ? 'conn.qbitOptional' : 'conn.qbitMissing', { env: env('QBIT_PASSWORD') }) : v.qbit ? t('conn.version', { v: esc(v.qbit) }) : t('conn.noResponse'), t('settings.merge.nav'))}
+      ${connRow(!ov.nzbget ? 'off' : v.nzbget ? 'ok' : 'err', 'download', 'NZBGet', !ov.nzbget ? t('conn.nzbgetMissing', { env: env('NZBGET_URL') }) : v.nzbget ? t('conn.version', { v: esc(v.nzbget) }) : t('conn.noResponse'), t('settings.merge.nav'))}
       ${connRow(ov.speech ? 'ok' : 'off', 'mic', t('conn.speech'), ov.speech ? t('conn.speechOk') : t('conn.speechMissing'), `whisper ${t('common.language')}`)}
       ${gpuConnRow(ov.gpu)}
       ${connRow(ov.notify?.telegram ? 'ok' : 'off', 'bell', 'Telegram', ov.notify?.telegram ? t('conn.telegramOk') : `${env('TELEGRAM_BOT_TOKEN')} + ${env('TELEGRAM_CHAT_ID')}`, notif)}
@@ -1725,9 +1748,9 @@ function connSection() {
 
 function setSection(s) {
   const st = S.settings.settings;
-  const body = s.id === 'conn' ? connSection() : `
+  const body = s.id === 'conn' ? connSection() : s.id === 'about' ? aboutSection() : `
     ${s.master && s.master.k in st ? `<div class="set-group">${setRow(s.master, s.title, true)}</div>` : ''}
-    ${s.groups.map((g) => {
+    ${(s.groups || []).map((g) => {
       const fields = g.fields.filter((f) => keysOf(f).every((k) => k in st));
       if (!fields.length) return '';
       return `<div class="set-group" data-search-group>
@@ -1738,7 +1761,7 @@ function setSection(s) {
     }).join('')}
     ${s.id === 'gpu' ? `<div class="set-group" data-search-group><h3>${t('settings.gpu.group.check')}</h3><div class="field" data-search="${esc(fold(`${t('settings.gpu.check.label')} ${t('settings.gpu.check.help')} ${t('settings.gpu.title')} gpu vulkan test`))}"><div class="f-text"><span class="f-label">${t('settings.gpu.check.label')}</span><small>${t('settings.gpu.check.help')}</small></div><div class="f-ctl"><button class="btn sm" data-act="gpucheck" ${needOk({ need: 'speech' }) ? '' : 'disabled'}>${icon('zap')}<span>${t('settings.gpu.check.button')}</span></button><span class="f-reset-space"></span></div></div><div class="set-live" data-live="gpu" aria-live="polite"></div></div>` : ''}
     ${s.id === 'notify' ? `<div class="set-group"><div class="field" data-search="${esc(fold(`${t('settings.notify.test.label')} test ${t('settings.notify.title')}`))}"><div class="f-text"><span class="f-label">${t('settings.notify.test.label')}</span><small>${t('settings.notify.test.help')}</small></div><div class="f-ctl"><button class="btn sm" data-act="testnotify" ${needOk({ need: 'notify' }) ? '' : 'disabled'}>${icon('bell')}<span>${t('settings.notify.test.button')}</span></button><span class="f-reset-space"></span></div></div></div>` : ''}`;
-  // Co sekci chybí (qBittorrent, whisper, kanál notifikací) – jednou nahoře, s odkazem na Připojení
+  // Missing dependencies in the section (qBittorrent, Whisper, notification channel) – show once at the top, linking to Connections.
   const needs = s.id === 'conn' ? [] : [...new Set([s.master, ...(s.groups || []).flatMap((g) => g.fields)].filter((f) => f && f.need && !needOk(f)).map((f) => f.need))];
   const grp = SET_GROUPS.find(([g]) => g === s.grp)?.[1] || '';
   return `<section class="card set-sec" id="s-${s.id}" data-sec="${s.id}" aria-labelledby="h-${s.id}">
@@ -1777,14 +1800,14 @@ function renderSettings() {
   settingsSync();
   settingsFilter();
   settingsLive();
-  // Požadavky indexerů na seedování – jednou, pak už jen z paměti (mění se zřídka)
+  // Indexer seeding requirements – load once, then use memory (they rarely change).
   if (!S.seeding) {
     S.seeding = { loading: true };
     api('GET', 'seeding').then((r) => { S.seeding = r; }, () => { S.seeding = { indexers: [], holds: 0, failed: true }; }).finally(() => { if (S.tab === 'settings') settingsLive(); });
   }
 }
 
-// Stav polí podle rozpracovaných změn: změněno, chyba, závislosti, tlačítko „výchozí“, lišta s uložením
+// Field status based on pending edits: changed, error, dependencies, Default button, save bar.
 function settingsSync() {
   if (!$('.set-layout')) return;
   let errors = 0;
@@ -1800,10 +1823,10 @@ function settingsSync() {
     row.classList.toggle('invalid', !!err);
     row.classList.toggle('off', depOff);
     $('.f-err', row).textContent = err;
-    // neplatnou hodnotu musí jít opravit i ve vypnuté části
+    // It must be possible to correct an invalid value even in a disabled section.
     $$('input, select', row).forEach((i) => { i.disabled = (depOff && !err) || row.hasAttribute('data-need-off'); i.setAttribute('aria-invalid', !!err); });
     if (f.kind === 'mode') {
-      // Volba odvozená z několika klíčů: zaškrtnout podle současných hodnot (i po „výchozí“ a „zahodit“)
+      // Choice derived from multiple keys: select according to current values (also after Default and Discard).
       const cur = modeOf(f);
       $$('input[data-mode]', row).forEach((i) => { i.checked = i.value === cur; });
       $('.mode-custom', row).hidden = cur !== null;
@@ -1835,7 +1858,7 @@ function settingsSync() {
   settingsLive();
 }
 
-// Odvozené údaje přímo u nastavení (počítají se i z neuložených hodnot)
+// Derived data alongside settings (also calculated from unsaved values).
 function settingsLive() {
   const ov = S.ov || {};
   const tempo = $('[data-live="tempo"]');
@@ -1854,33 +1877,33 @@ function settingsLive() {
           : `${icon('clock')}<span>${t('settings.live.limit', { lim, dur: fmtDuration(lim * iv) })}</span>`,
         ov.queue ? `${icon('layers')}<span>${t('settings.live.queue', { items: t('count.items', { count: ov.queue }), dur: `<b>${fmtDuration((ov.queue / Math.max(1, perDay)) * 86400)}</b>` })}</span>` : '',
       ];
-      tempo.innerHTML = `
+      setHtml(tempo, `
         <div class="meter-row"><span>${t('settings.live.today')}</span><div class="meter" role="meter" aria-valuemin="0" aria-valuemax="${lim}" aria-valuenow="${today}" aria-label="${t('settings.live.todayLabel')}"><i style="width:${Math.min(100, (today / lim) * 100)}%"></i></div><b class="num">${today} / ${lim}</b></div>
-        ${lines.filter(Boolean).map((l) => `<p>${l}</p>`).join('')}`;
+        ${lines.filter(Boolean).map((l) => `<p>${l}</p>`).join('')}`);
     }
   }
-  // Jazyky: kolik položek je na které úrovni – ať je vidět, co volba jazyků znamená pro knihovnu
+  // Languages: number of items at each tier, to show what the language selection means for the library.
   const ladder = $('[data-live="ladder"]');
   if (ladder) {
     const counts = [0, 0, 0, 0];
     for (const i of S.items || []) if (i.current && counts[i.current.tier] != null) counts[i.current.tier]++;
     const total = counts.reduce((a, b) => a + b, 0);
     ladder.hidden = !total;
-    ladder.innerHTML = `<p>${icon('layers')}<span>${t('settings.live.ladder')}</span></p>
-      <ol class="ladder">${[3, 2, 1, 0].map((x, n) => `<li><span class="num">${n + 1}</span><i style="background:var(--t${x})"></i><span>${esc(TIER_LONG[x])}</span><b class="num">${counts[x]}</b></li>`).join('')}</ol>`;
+    setHtml(ladder, `<p>${icon('layers')}<span>${t('settings.live.ladder')}</span></p>
+      <ol class="ladder">${[3, 2, 1, 0].map((x, n) => `<li><span class="num">${n + 1}</span><i style="background:var(--t${x})"></i><span>${esc(TIER_LONG[x])}</span><b class="num">${counts[x]}</b></li>`).join('')}</ol>`);
   }
-  // Ověření poslechem: kolik je ověřeno a kolik stop má špatnou značku
+  // Verification by listening: number verified and number of tracks with an incorrect tag.
   const listen = $('[data-live="listen"]');
   if (listen) {
     const items = S.items || [];
     const done = items.filter(heard).length;
     const wrong = items.filter((i) => i.langFixable).length;
     listen.hidden = !items.length || !setVal('verifySpeech');
-    listen.innerHTML = `
+    setHtml(listen, `
       <div class="meter-row"><span>${t('settings.live.listenDone')}</span><div class="meter" role="meter" aria-valuemin="0" aria-valuemax="${items.length}" aria-valuenow="${done}" aria-label="${t('settings.live.listenDone')}"><i style="width:${items.length ? (done / items.length) * 100 : 0}%"></i></div><b class="num">${done} / ${items.length}</b></div>
-      ${wrong ? `<p>${icon('alert')}<span>${t('settings.live.listenWrong', { items: t('count.items', { count: wrong }) })}</span></p>` : ''}`;
+      ${wrong ? `<p>${icon('alert')}<span>${t('settings.live.listenWrong', { items: t('count.items', { count: wrong }) })}</span></p>` : ''}`);
   }
-  // Torrenty po dokončení: co se stane s torrentem z kterého indexeru (podle rozpracované volby)
+  // Completed torrents: what happens to torrents from each indexer (based on the pending selection).
   const ix = $('[data-live="indexers"]');
   if (ix) {
     const f = SET_FIELDS.find((x) => x.kind === 'mode');
@@ -1902,18 +1925,18 @@ function settingsLive() {
       return [t('settings.live.ixNow'), false];
     };
     ix.hidden = !needOk(f) || sd.loading || !list.length;
-    ix.innerHTML = `<p>${icon('layers')}<span>${t('settings.live.ixTitle')}</span></p>
+    setHtml(ix, `<p>${icon('layers')}<span>${t('settings.live.ixTitle')}</span></p>
       <div class="ix-wrap"><table class="ix-table"><thead><tr><th scope="col">${t('settings.live.ixIndexer')}</th><th scope="col">${t('settings.live.ixRatioHead')}</th><th scope="col">${t('settings.live.ixTimeHead')}</th><th scope="col">${t('settings.live.ixWhat')}</th></tr></thead>
       <tbody>${list.map((i) => { const [txt, held] = out(i); return `<tr><th scope="row">${esc(i.name)}</th><td class="num">${i.ratio ?? '–'}</td><td class="num">${i.minutes ? time(i.minutes) : '–'}</td><td class="${held ? 'held' : ''}">${esc(txt)}</td></tr>`; }).join('')}</tbody></table></div>
-      ${sd.holds ? `<p>${icon('clock')}<span>${t('settings.live.ixHolds', { torrents: t('count.torrents', { count: sd.holds }) })}</span></p>` : ''}`;
+      ${sd.holds ? `<p>${icon('clock')}<span>${t('settings.live.ixHolds', { torrents: t('count.torrents', { count: sd.holds }) })}</span></p>` : ''}`);
   }
   const sync = $('[data-live="sync"]');
   if (sync) {
     const sc = ov.syncCheck;
     sync.hidden = !sc || !setVal('syncCheckEnabled');
     if (sc) {
-      sync.innerHTML = `<p>${icon(sc.checking ? 'activity' : 'check')}<span>${sc.checking ? t('library.measuringNow', { name: `<b>${esc(sc.checking)}</b>` }) : t('settings.live.syncIdle')}</span></p>
-        <p>${icon('layers')}<span>${t('settings.live.syncQueue', { files: t('count.files', { count: sc.queue || 0 }) })}${sc.bad ? ` · <a href="#library" data-act="showdesync">${t('settings.live.syncBad', { items: t('count.items', { count: sc.bad }) })}</a>` : ''}</span></p>`;
+      setHtml(sync, `<p>${icon(sc.checking ? 'activity' : 'check')}<span>${sc.checking ? t('library.measuringNow', { name: `<b>${esc(sc.checking)}</b>` }) : t('settings.live.syncIdle')}</span></p>
+        <p>${icon('layers')}<span>${t('settings.live.syncQueue', { files: t('count.files', { count: sc.queue || 0 }) })}${sc.bad ? ` · <a href="#library" data-act="showdesync">${t('settings.live.syncBad', { items: t('count.items', { count: sc.bad }) })}</a>` : ''}</span></p>`);
     }
   }
   const gpuBox = $('[data-live="gpu"]');
@@ -1935,17 +1958,17 @@ function settingsLive() {
     }
     if (g.enabled && g.lastError && !g.checking) lines.push(`${icon('alert')}<span>${t('settings.live.gpuError', { err: esc(g.lastError) })}${g.cpuFallbacks ? ` (${t('settings.live.cpuFallbacks', { count: g.cpuFallbacks })})` : ''}</span>`);
     else if (g.lastUsedAt) lines.push(`${icon('activity')}<span>${t('settings.live.gpuLastUsed', { ago: ago(g.lastUsedAt) })}</span>`);
-    gpuBox.innerHTML = lines.map((l) => `<p>${l}</p>`).join('');
+    setHtml(gpuBox, lines.map((l) => `<p>${l}</p>`).join(''));
   }
   const first = $('[data-live="first"]');
   if (first) {
     const f = ov.firstGrab;
     first.hidden = !setVal('firstGrab');
-    first.innerHTML = [
+    setHtml(first, [
       f && (f.current || f.queue || f.downloading)
         ? `${icon('activity')}<span>${f.current ? t('settings.live.firstPicking', { title: `<b>${esc(f.current)}</b>` }) : t('settings.live.firstQueue', { items: t('count.items', { count: f.queue }) })}${f.downloading ? ` · ${t('settings.live.firstDownloading', { count: f.downloading })}` : ''}</span>`
         : `${icon('check')}<span>${t('settings.live.firstIdle')}</span>`,
-    ].map((l) => `<p>${l}</p>`).join('') + jellyseerrHint(ov.jellyseerr);
+    ].map((l) => `<p>${l}</p>`).join('') + jellyseerrHint(ov.jellyseerr));
   }
   const upd = $('[data-live="updates"]');
   if (upd) {
@@ -1956,19 +1979,19 @@ function settingsLive() {
       : t('updates.live.current', { current: `<b>${esc(u.current || ov.version)}</b>` })}${on && u.checkedAt ? ` · ${t('updates.checked', { ago: ago(u.checkedAt) })}` : ''}</span></p>
       ${on && u.error ? `<p>${icon('alert')}<span>${esc(t('updates.error', { error: u.error }))}</span></p>` : ''}
       <p><button type="button" class="btn ghost sm" data-act="whatsnew">${icon('sparkles')}<span>${t('updates.title')}</span></button></p>`;
-    if (upd.dataset.html !== html) { upd.dataset.html = html; upd.innerHTML = html; } // nepřekreslovat pod rukou (fokus na tlačítku)
+    setHtml(upd, html);
   }
   const stalls = $('[data-live="stalls"]');
   if (stalls) {
     const q = ov.stalls;
     stalls.hidden = !q || !setVal('qbitStopStalled') || !(q.stopped || q.watching);
     if (q) {
-      stalls.innerHTML = `<p>${icon('layers')}<span>${t('settings.live.stopped', { count: q.stopped, tag: '<b>updaterr-stalled</b>' })}${q.watching ? ` · ${t('settings.live.stalledMore', { count: q.watching })}` : ''}</span></p>`;
+      setHtml(stalls, `<p>${icon('layers')}<span>${t('settings.live.stopped', { count: q.stopped, tag: '<b>updaterr-stalled</b>' })}${q.watching ? ` · ${t('settings.live.stalledMore', { count: q.watching })}` : ''}</span></p>`);
     }
   }
 }
 
-// Jellyseerr (jen když je připojený): po přidání nesmí spouštět hledání v Radarru/Sonarru
+// Jellyseerr (only if connected): after adding an item, do not trigger a search in Radarr/Sonarr.
 function jellyseerrHint(js) {
   if (!js) return '';
   if (js.error) return `<p>${icon('alert')}<span>${esc(t('jellyseerr.error', { error: js.error }))}</span></p>`;
@@ -1999,7 +2022,7 @@ function settingsFilter() {
       secHit ||= gHit;
     }
     for (const r of $$(':scope > .conn-grid > [data-search], :scope > .set-group:not([data-search-group]) > [data-search]', sec)) { const hit = !q || r.dataset.search.includes(q); r.hidden = !hit; secHit ||= hit; }
-    // Bez hledání je vidět jen vybraná sekce; při hledání všechny, kde se něco našlo
+    // Without a search, show only the selected section; while searching, show every section with matches.
     sec.hidden = q ? !secHit : sec.dataset.sec !== S.setSec;
     const nav = $(`.set-nav [data-sec="${sec.dataset.sec}"]`);
     nav.hidden = !secHit;
@@ -2014,7 +2037,7 @@ function onSettingInput(e) {
   const t = e.target;
   if (t.id === 'set-q') { S.setQ = t.value; settingsFilter(); return; }
   if (t.dataset?.mode && S.settings && t.checked) {
-    // Složená volba: nastaví všechny své klíče najednou
+    // Compound choice: sets all its keys at once.
     const f = SET_FIELDS.find((x) => x.kind === 'mode' && x.k === t.dataset.mode);
     const set = f?.options.find((o) => o[0] === t.value)?.[3] || {};
     for (const [k, v] of Object.entries(set)) { if (v === S.settings.settings[k]) delete S.draft[k]; else S.draft[k] = v; }
@@ -2033,7 +2056,7 @@ function onSettingInput(e) {
 $('#view-settings').addEventListener('input', onSettingInput);
 $('#view-settings').addEventListener('change', onSettingInput);
 
-// Změna retence záloh v Nastavení maže hned – stejně jako v záložce Zálohy nejdřív ukázat, co se smaže
+// Changing backup retention in Settings deletes immediately – as in the Backups tab, first show what will be deleted.
 async function confirmRetention(draft) {
   const keys = ['keepBackupDays', 'maxBackupGB', 'backupDeleteVerified'];
   if (!keys.some((k) => k in draft)) return true;
@@ -2059,7 +2082,7 @@ async function saveSettings(btn) {
     S.draft = {};
     toast(t('toast.settingsSaved'));
     renderSettings();
-    await loadOverview(); // nové jazyky nebo jazyk UI → stránka se načte znovu
+    await loadOverview(); // new content or UI languages → the page reloads
   });
 }
 document.addEventListener('keydown', (e) => {
@@ -2068,7 +2091,7 @@ document.addEventListener('keydown', (e) => {
 window.addEventListener('beforeunload', (e) => { if (Object.keys(S.draft).length) e.preventDefault(); });
 
 // ===================================================================================
-// Akce
+// Actions
 // ===================================================================================
 async function act(btn, e) {
   const d = btn.dataset;
@@ -2082,12 +2105,12 @@ async function act(btn, e) {
       const p = S.proposals.find((x) => x.id === d.p);
       const c = p?.candidates?.find((x) => x.cid === d.c);
       if (!c) return undefined;
-      // Horší obraz kvůli lepšímu jazyku (starší záznamy mají jen text varování)
+      // Lower video quality for a better language (older records have warning text only).
       const lower = c.lowerRes ?? c.warnings?.some((w) => w.includes('nižší'));
       if (c.kind === 'merge' && c.set) {
         const ok = await confirmDialog({
           title: t('confirm.mergeSet.title'),
-          text: t('confirm.mergeSet.text', { torrents: t('count.torrents', { count: c.parts.length }), size: gb(c.size), lang: langLabel(c.mergeLang) }),
+          text: t('confirm.mergeSet.text', { torrents: t(hasUsenet(c) ? 'count.releases' : 'count.torrents', { count: c.parts.length }), size: gb(c.size), lang: langLabel(c.mergeLang) }),
           ok: t('option.addAudio'),
         });
         if (!ok) return undefined;
@@ -2129,7 +2152,7 @@ async function act(btn, e) {
     case 'dwant': {
       if (btn.getAttribute('aria-pressed') === 'true') return;
       return busy(btn, async () => {
-        const r = await api('POST', `items/${encodeURIComponent(d.key)}/languages`, { langs: d.langs.split(',') });
+        const r = await api('POST', `items/${encodeURIComponent(d.key)}/languages`, { langs: d.langs === 'default' ? null : d.langs.split(',') });
         toast(r.want ? `${t('toast.wantOnly', { langs: wantLabel(r.want) })}${r.app === 'sonarr' ? ` ${t('common.wholeSeries')}` : ''}` : t('toast.wantDefault', LP));
         await refreshAll();
       });
@@ -2217,7 +2240,11 @@ async function act(btn, e) {
     case 'gosettings': {
       S.setSec = d.sec;
       lsSet('setSec', d.sec);
-      return showTab('settings');
+      S.setQ = '';
+      showTab('settings');
+      // S neuloženými změnami se Nastavení nepřekresluje – sekci přepnout v tom, co už je vykreslené
+      if ($('.set-layout')) { $('#set-q').value = ''; settingsFilter(); }
+      return undefined;
     }
     case 'gotoproposal': closeDrawer(); return openProposal(d.p);
     case 'lwatched': S.lib.watched = !S.lib.watched; return renderLibrary(false);
@@ -2289,7 +2316,7 @@ async function act(btn, e) {
     case 'save': return saveSettings(btn);
     case 'discard': S.draft = {}; return renderSettings();
     case 'setjump': {
-      // Jedna sekce na obrazovku: přepnout, zrušit hledání a začít nahoře
+      // One section per screen: switch, clear the search and start at the top.
       S.setSec = d.sec;
       lsSet('setSec', d.sec);
       S.setQ = '';
@@ -2298,7 +2325,7 @@ async function act(btn, e) {
       settingsFilter();
       settingsLive();
       window.scrollTo({ top: 0, behavior: 'auto' });
-      // Na telefonu je menu vodorovný pás – vybranou sekci v něm nechat vidět
+      // On phones, the menu is a horizontal bar – keep the selected section visible.
       $(`.set-nav [data-sec="${d.sec}"]`)?.scrollIntoView({ block: 'nearest', inline: 'center' });
       $(`#h-${d.sec}`)?.focus?.({ preventScroll: true });
       return undefined;
@@ -2324,7 +2351,6 @@ async function act(btn, e) {
       renderSettings();
     }, t('common.testing'));
     case 'bkrefresh': return busy(btn, () => loadBackups(true), '');
-    case 'bkretention': return saveRetention(btn);
     case 'bkverify': return busy(btn, async () => {
       const r = await api('POST', `backups/${encodeURIComponent(d.id)}/verify`);
       toast(r.removed?.some((x) => x.id === d.id) ? t('toast.verifyDeleted')
@@ -2395,7 +2421,8 @@ $('#view-library').addEventListener('click', (e) => {
   renderLibrary(false);
 });
 document.addEventListener('keydown', (e) => {
-  if (e.key === 'Escape' && S.drawer) closeDrawer();
+  // Esc v potvrzovacím dialogu (otevřeném z detailu) zavírá jen ten dialog, ne i detail pod ním
+  if (e.key === 'Escape' && S.drawer && !$('dialog[open]')) closeDrawer();
   if (e.key === 'Enter' && e.target.matches?.('#lib-table tbody tr[data-key]')) openDrawer(e.target.dataset.key);
   if (e.key === '/' && !/input|textarea|select/i.test(document.activeElement?.tagName || '')) {
     const q = { library: '#lib-q', activity: '#act-q', log: '#log-q', settings: '#set-q' }[S.tab];
@@ -2404,7 +2431,7 @@ document.addEventListener('keydown', (e) => {
 });
 
 // ===================================================================================
-// Načítání dat
+// Loading data
 // ===================================================================================
 function changed(key, data) {
   const json = JSON.stringify(data);
@@ -2415,7 +2442,7 @@ function changed(key, data) {
 
 async function loadOverview() {
   S.ov = await api('GET', 'overview');
-  // Jiné jazyky nebo jazyk UI (třeba po uložení nastavení jinde) → načíst stránku znovu s novými texty
+  // Different content or UI languages (e.g. after saving settings elsewhere) → reload the page with new text.
   const boot = I18N.boot;
   if (boot && (S.ov.locale !== boot.locale || S.ov.languages?.primary?.code !== boot.languages?.primary?.code
     || S.ov.languages?.secondary?.code !== boot.languages?.secondary?.code)) { location.reload(); return; }
@@ -2426,6 +2453,7 @@ async function loadOverview() {
 async function refreshTab() {
   try {
     if (!S.settings) S.settings = await api('GET', 'settings');
+    if (!S.langs) S.langs = await api('GET', 'languages').catch(() => null); // zkratky jazyků (langLabel); bez nich se ukáže kód
     switch (S.tab) {
       case 'proposals': {
         const [p, items] = await Promise.all([api('GET', 'proposals'), S.items.length ? null : api('GET', 'items')]);
@@ -2439,7 +2467,7 @@ async function refreshTab() {
         if (changed('library', S.items)) renderLibrary(!$('#lib-table'));
         break;
       case 'activity': {
-        // „Čeká na tebe“ potřebuje i položky a návrhy – při otevření přímo na Aktivitě ještě načtené nejsou
+        // "Needs your attention" also requires items and proposals – they have not been loaded when opening directly on Activity.
         const [jobs, items, props] = await Promise.all([api('GET', 'downloads'), S.items.length ? null : api('GET', 'items'), api('GET', 'proposals')]);
         S.jobs = jobs;
         if (items) S.items = items;
@@ -2452,20 +2480,25 @@ async function refreshTab() {
         break;
       case 'log':
         S.log = await api('GET', 'log');
-        if (!S.items.length) S.items = await api('GET', 'items'); // odkazy z názvů položek
+        if (!S.items.length) S.items = await api('GET', 'items'); // links from item names
         if (changed('log', [S.log, S.items.length])) renderLog(!$('#log-list'));
         break;
       case 'settings':
         if (!S.langs) S.langs = await api('GET', 'languages');
         if (!Object.keys(S.draft).length) {
           S.settings = await api('GET', 'settings');
-          if (changed('settings', [S.settings, S.ov?.versions, S.ov?.qbit, S.ov?.notify, S.ov?.speech, S.ov?.gpu?.enabled, S.ov?.gpu?.lastCheck?.at])) renderSettings();
+          if (changed('settings', [S.settings, S.ov?.versions, S.ov?.qbit, S.ov?.nzbget, S.ov?.notify, S.ov?.speech, S.ov?.gpu?.enabled, S.ov?.gpu?.lastCheck?.at, S.ov?.version])) renderSettings();
         }
         break;
       default:
     }
     if (S.drawer) {
-      if (S.tab !== 'library') S.items = await api('GET', 'items');
+      // Mimo Knihovnu stačí ta jedna položka, ne celý seznam každých pár sekund; zmizela-li, detail se zavře
+      if (S.tab !== 'library') {
+        const key = S.drawer;
+        const it = await api('GET', `items/${encodeURIComponent(key)}`).catch((e) => { if (e.status !== 404) throw e; return null; });
+        S.items = it ? S.items.map((x) => (x.key === key ? it : x)) : S.items.filter((x) => x.key !== key);
+      }
       renderDrawer();
     }
   } catch (e) {
@@ -2480,7 +2513,7 @@ async function refreshAll() {
   await refreshTab();
 }
 
-// Pravidelné obnovování (jen když je stránka vidět a nic se zrovna nepotvrzuje)
+// Periodic refresh (only when the page is visible and no confirmation is in progress).
 let ticks = 0;
 setInterval(async () => {
   if (document.hidden || $('#confirm').open || $('#bulk').open) return;

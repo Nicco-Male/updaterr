@@ -1,6 +1,6 @@
 const test = require('node:test');
 const assert = require('node:assert');
-require('../src/i18n').setLocale('cs'); // testy ověřují české texty
+require('../src/i18n').setLocale('cs'); // tests assert Czech messages
 const L = require('../src/lang');
 const { evaluateReleases } = require('../src/search');
 const { DEFAULT_SETTINGS } = require('../src/store');
@@ -49,12 +49,12 @@ test('vyhodnocení kandidátů', () => {
   const releases = [
     rel('a', 'Film (2020)(CZ/EN)[1080p]', 50),
     rel('b', 'Film (2020)(CZ)[1080p]', 200),
-    rel('c', 'Film (2020)(CZ/EN)[1080p]', 1),                       // mrtvý
+    rel('c', 'Film (2020)(CZ/EN)[1080p]', 1),                       // dead
     rel('d', 'Film (2020)(CZ/EN)[1080p][CAM]', 99),                 // CAM
-    rel('e', 'Film.2020.1080p.WEB-DL', 500),                         // stejný jazyk, stejná kvalita
-    rel('f', 'Film (2020)(CZ/EN)[2160p]', 80, 2160),                 // nad max. rozlišení
-    rel('dead', 'Film (2020)(CZ/EN)[720p]', 80, 720),                // ignorovaný guid
-    rel('g', 'Film (2020)(CZ/EN)[720p]', 80, 720),                   // nižší rozlišení – s varováním
+    rel('e', 'Film.2020.1080p.WEB-DL', 500),                         // same language, same quality
+    rel('f', 'Film (2020)(CZ/EN)[2160p]', 80, 2160),                 // above maximum resolution
+    rel('dead', 'Film (2020)(CZ/EN)[720p]', 80, 720),                // ignored GUID
+    rel('g', 'Film (2020)(CZ/EN)[720p]', 80, 720),                   // lower resolution, with warning
     rel('h', 'Jiny Film (2020)(CZ/EN)[1080p]', 80, 1080, { rejections: ['Unknown Movie. Unable to match to correct movie using release title.'] }),
   ];
   const { candidates } = evaluateReleases(item, releases, ctx);
@@ -98,7 +98,7 @@ test('hledané jazyky – jen CZ: EN se nenabízí, CZ ano, CZ + EN není lepš�
     rel('en', 'Berlin.2023.S01.1080p.NF.WEBRip.Spa.Eng'),
   ];
   assert.deepStrictEqual(evaluateReleases(item, releases, ctx).candidates.map((c) => c.guid), ['cz']);
-  // bez omezení se nabízí obojí
+  // without restriction both are offered
   const free = { store: { ...ctx.store, s: { ignoredGuids: {} } } };
   assert.deepStrictEqual(evaluateReleases(item, releases, free).candidates.map((c) => c.guid).sort(), ['cz', 'en']);
 
@@ -109,7 +109,7 @@ test('hledané jazyky – jen CZ: EN se nenabízí, CZ ano, CZ + EN není lepš�
   assert.strictEqual(neededLang(czItem, ['pri']), null, 'EN stopu nepřidávat');
   assert.strictEqual(neededLang({ ...czItem, current: { tier: 1 } }, ['pri']), 'cs');
 
-  // EN 720p → EN 1080p není u "Jen CZ" upgrade kvality (ani balík více sérií); bez omezení ano
+  // EN 720p to EN 1080p is not a quality upgrade for CZ only, even multi-season pack; without restriction it is
   const enItem = { ...item, origLang: 'en', current: { ...item.current, tier: 1, res: 720, qrank: 20 } };
   const enRel = rel('en1080', 'Show S01 1080p BluRay x265');
   assert.strictEqual(evaluateReleases(enItem, [enRel], ctx).candidates.length, 0);
@@ -127,14 +127,14 @@ test('skupiny v názvu: řetěz jazyků nepřetéká přes závorky a "+"', () =
   assert.deepStrictEqual([...p.audio], ['cs']);
   assert.deepStrictEqual([...p.subs], ['en']);
   assert.ok(!p.tokens.includes('|'), 'hranice skupin nejsou mezi slovy');
-  // uvnitř jedné skupiny řetěz dál platí
+  // within one group, chain still applies
   assert.strictEqual(tier('Duna (2021)[1080p](CZ, EN titulky)', { origLang: 'en' }), 1);
 });
 
 test('jazykové zkratky v názvu díla nejsou jazyk releasu', () => {
   assert.strictEqual(tier('En.man.som.heter.Ove.2015.1080p.BluRay.x264', { origLang: 'other' }), 0, 'švédský film, ne EN');
   assert.strictEqual(tier('En.man.som.heter.Ove.2015.1080p.BluRay.CZ.dabing', { origLang: 'other' }), 2);
-  // samostatná zkratka před rokem pořád platí
+  // standalone abbreviation before year still applies
   assert.strictEqual(tier('[CZ] Avatar (2009) 1080p', { origLang: 'en' }), 2);
   assert.strictEqual(tier('Avatar CZ 2009 1080p', { origLang: 'en' }), 2);
   assert.strictEqual(tier('CZ - Avatar (2009) 1080p', { origLang: 'en' }), 2);
@@ -156,7 +156,7 @@ test('série se smíšenými epizodami: balík, který část epizod zhorší, s
   const { judge, worsenedEpisodes } = require('../src/search');
   const { autoAllowed } = require('../src/watch');
   const st = { ...DEFAULT_SETTINGS, autoGrab: 'any' };
-  // 9 epizod CZ + EN, jedna jen EN → série je "EN" (nejhorší epizoda)
+  // 9 CZ + EN episodes, one EN only: season is EN (worst episode)
   const cur = { tier: 1, res: 1080, tierCounts: [0, 1, 0, 9] };
   assert.strictEqual(worsenedEpisodes(cur, 2), 9);
   assert.strictEqual(worsenedEpisodes(cur, 3), 0);
@@ -168,7 +168,7 @@ test('série se smíšenými epizodami: balík, který část epizod zhorší, s
   assert.match(judge({ tier: 1, res: 1080, tierCounts: [0, 1, 0, 3] }, 2, 1080, st).warnings[0], /zhorší 3 epizody/);
   assert.match(judge({ tier: 1, res: 1080, tierCounts: [0, 1, 0, 1] }, 2, 1080, st).warnings[0], /zhorší 1 epizodu/);
 
-  // celý průchod: kandidát nese počet a automatika ho nevezme
+  // full pass: candidate carries count, automatic approval rejects it
   const ctx = { store: { settings: st, s: { ignoredGuids: {}, watchSeries: {} } } };
   const item = { app: 'sonarr', arrId: 5, season: 1, key: 'sonarr:5:1', origLang: 'en', episodeCount: 10, current: { ...cur, qrank: 34, audioSource: 'mediainfo' } };
   const rel = { guid: 'p', indexerId: 1, indexer: 'SkTorrent', title: 'Show S01 (CZ)[1080p]', seeders: 200, leechers: 0, size: 8e9, protocol: 'torrent', fullSeason: true, seasonNumber: 1, quality: { quality: { name: 'WEBDL-1080p', resolution: 1080, source: 'web' } }, rejections: [], languages: [] };

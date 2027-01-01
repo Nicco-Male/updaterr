@@ -151,6 +151,7 @@
   "proposals.reject": "Not interested",
   "proposals.detail": "Details",
   "kind.merge": "Add {lang} audio",
+  "kind.mergeAlt": "Add another {lang} track",
   "kind.set": {
     "one": "Set – {count} torrent",
     "other": "Set – {count} torrents"
@@ -187,9 +188,6 @@
     "one": "{count} TV season",
     "other": "{count} TV seasons"
   },
-  "library.bulkP": "Check all without {p}",
-  "library.bulkPTitle": "Queues every item without a {p} dub",
-  "library.bulkPS": "All without {p} + {s}",
   "library.syncTitle": "Reload the library from Radarr and Sonarr",
   "library.syncLabel": "Reload library",
   "library.searchPlaceholder": "Search titles…   /",
@@ -485,6 +483,18 @@
   "settings.need.qbit": "Doesn't work without qBittorrent – set QBIT_PASSWORD in .env",
   "settings.need.speech": "whisper is missing from the container – the language is detected from track tags only",
   "settings.need.notify": "No channel is enabled – set up Telegram or ntfy in .env",
+  "settings.about.title": "About",
+  "settings.about.lead": "The version of Updaterr and links to the project: source code, documentation, bug reports and releases.",
+  "settings.about.version.label": "Updaterr {version}",
+  "settings.about.version.help": "The installed version. Updating (git pull && docker compose up -d --build) is up to you.",
+  "settings.about.repo.label": "Source code",
+  "settings.about.repo.help": "The project's repository on GitHub. MIT licence.",
+  "settings.about.docs.label": "Documentation",
+  "settings.about.docs.help": "Installation, settings and a description of every feature.",
+  "settings.about.issues.label": "Bugs and ideas",
+  "settings.about.issues.help": "Report a bug or suggest a change. Add the version and the lines from the log.",
+  "settings.about.releases.label": "Releases",
+  "settings.about.releases.help": "Every version and what changed in it.",
   "settings.conn.title": "Connections",
   "settings.conn.lead": "Credentials are configured in the .env file and the docker-compose volumes. This only shows their status.",
   "conn.ok": "Connected",
@@ -515,6 +525,8 @@
   "settings.field.language.help": "primary language – the one you want in all your movies and series",
   "settings.field.secondLanguage.label": "Second language",
   "settings.field.secondLanguage.help": "usually the original (English) – the ideal file has both languages",
+  "settings.field.originalCounts.label": "The original counts as the second language",
+  "settings.field.originalCounts.help": "a Korean film with Korean audio then only lacks the dub · without this, a film in another language than the second one never gets a dub added",
   "settings.field.uiLanguage.label": "Interface language",
   "settings.field.uiLanguage.help": "texts of the web UI, log and notifications",
   "settings.scan.title": "Library scanning",
@@ -574,7 +586,7 @@
   "settings.field.autoGrab.help": "applies to the whole library – watched items always download automatically",
   "settings.field.autoGrab.opt.off": "Always ask",
   "settings.field.autoGrab.opt.off.help": "you approve every upgrade in Proposals",
-  "settings.field.autoGrab.opt.target": "Only confident {p} + {s}",
+  "settings.field.autoGrab.opt.target": "Only confident matches for wanted languages",
   "settings.field.autoGrab.opt.target.help": "downloads only the target version with a verified language",
   "settings.field.autoGrab.opt.any": "Every confident upgrade",
   "settings.field.autoGrab.opt.any.help": "partial improvements too, e.g. {s} → {p}",
@@ -700,11 +712,6 @@
     "one": "{count} torrent will be downloaded.",
     "other": "{count} torrents will be downloaded."
   },
-  "confirm.bulk.title": "Check again?",
-  "confirm.bulk.text": "This queues {items} {which}. Searches run one at a time every {sec} s, so it takes about {dur}.",
-  "confirm.bulk.noP": "without a {p} dub",
-  "confirm.bulk.noPS": "without {p} + {s}",
-  "confirm.bulk.ok": "Queue",
   "confirm.syncfix.title": "Fix the dub sync?",
   "confirm.syncfix.text": "{warn} ({lag}). I'll create a new file with the {p} track shifted, measure it again and only if it matches, import it via {app}. The original file is kept as a backup for {days} days. It takes a few minutes.",
   "confirm.syncfix.ok": "Fix",
@@ -747,10 +754,6 @@
   "toast.wantDefault": "Searching for {p} and {s} (default)",
   "toast.ignored": "The item won't be checked anymore",
   "toast.unignored": "No longer ignored",
-  "toast.queued": {
-    "one": "{count} item queued",
-    "other": "{count} items queued"
-  },
   "toast.librarySynced": "Library loaded",
   "toast.langWrong": "The tracks were mislabeled – actually {tier}",
   "toast.langOk": "The track language matches the speech",
@@ -931,5 +934,26 @@
   "trunc.text": "Damaged file – {file} of {runtime} min",
   "trunc.title": "The file is much shorter than the film (truncated or damaged). No audio is added to it; a whole-file replacement is offered – always only after approval.",
   "activity.part.skipped": "skipped – {reason}",
-  "activity.part.altSource": " · fallback source{indexer} – before: {list}"
+  "activity.part.altSource": " · fallback source{indexer} – before: {list}",
+  "want.default.label": "Use default",
+  "want.default.help": "Use the library-wide language goal",
+  "settings.field.defaultWantedLanguages.label": "Default wanted languages",
+  "settings.field.defaultWantedLanguages.help": "Applies to all titles without their own language selection, including new titles.",
+  "settings.field.defaultWantedLanguages.both": "Primary + secondary",
+  "settings.field.defaultWantedLanguages.both.help": "Look for both configured languages",
+  "settings.field.defaultWantedLanguages.primary": "Primary only",
+  "settings.field.defaultWantedLanguages.primary.help": "Do not search solely for missing secondary audio; keep existing audio tracks",
+  "option.usenetAge": "days on Usenet",
+  "kind.set.usenet": {
+    "one": "Set – {count} release",
+    "other": "Set – {count} releases"
+  },
+  "count.releases": {
+    "one": "{count} release",
+    "other": "{count} releases"
+  },
+  "activity.usenetAge": "Usenet, {n} d",
+  "settings.need.donor": "Doesn't work without qBittorrent or NZBGet – set QBIT_PASSWORD or NZBGET_URL in .env",
+  "conn.qbitOptional": "{env} – audio from torrents doesn't work without it",
+  "conn.nzbgetMissing": "{env} – audio from Usenet releases doesn't work without it"
 }

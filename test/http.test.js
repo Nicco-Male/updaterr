@@ -1,6 +1,6 @@
 const test = require('node:test');
 const assert = require('node:assert');
-require('../src/i18n').setLocale('cs'); // testy ověřují české texty
+require('../src/i18n').setLocale('cs'); // Tests verify Czech text.
 const http = require('node:http');
 const zlib = require('node:zlib');
 const { send, publicCand } = require('../src/http');
@@ -12,6 +12,10 @@ test('kandidát pro web nemá odkazy ke stažení (API klíč Prowlarru) ani int
   assert.strictEqual(c.arr, undefined);
   assert.strictEqual(c.infoUrl, 'https://t/1');
   assert.strictEqual(publicCand(null), null);
+  // Sada epizod: odkazy jsou i u dílů a jejich záložních zdrojů
+  const set = publicCand({ guid: 's', parts: [{ title: 'E01', downloadUrl: 'http://x/1?apikey=SECRET', alts: [{ title: 'E01b', magnetUrl: 'magnet:?xt=y', downloadUrl: 'http://x/2?apikey=SECRET' }] }] });
+  assert.ok(!JSON.stringify(set).includes('SECRET') && !JSON.stringify(set).includes('magnet:'));
+  assert.strictEqual(set.parts[0].alts[0].title, 'E01b');
 });
 
 test('JSON: gzip pro velké odpovědi, ETag a 304 pro nezměněná data', async () => {
@@ -55,4 +59,39 @@ test('CSRF: změny z cizí stránky se odmítnou, ntfy tlačítka (bez Originu) 
   assert.strictEqual(csrfBlocked(req('GET', { origin: 'https://zla.stranka.pri', 'sec-fetch-site': 'cross-site' }), '/api/overview'), false, 'čtení se neblokuje');
   assert.strictEqual(csrfBlocked(req('POST', { origin: 'https://radarr.example', 'sec-fetch-site': 'cross-site' }), '/api/webhook/radarr'), false);
   assert.strictEqual(csrfBlocked(req('POST', { origin: 'https://updaterr.example', 'x-forwarded-host': 'updaterr.example' }), p), false, 'za reverzní proxy');
+});
+
+test('heslo a token: porovnání nezávisí na délce ani na tom, kde se liší; prázdné nikdy nesedí', () => {
+  const { sameSecret } = require('../src/http');
+  assert.strictEqual(sameSecret('tajné heslo', 'tajné heslo'), true);
+  assert.strictEqual(sameSecret('tajné hesl', 'tajné heslo'), false);
+  assert.strictEqual(sameSecret('x'.repeat(5000), 'tajné heslo'), false, 'jiná délka nevadí (timingSafeEqual by jinak spadl)');
+  assert.strictEqual(sameSecret(undefined, 'tajné heslo'), false);
+  assert.strictEqual(sameSecret(null, 'null'), false);
+  assert.strictEqual(sameSecret('', ''), false);
+});
+
+test('špatná hesla: 10 za minutu adresu na minutu zablokuje, do logu jde jeden řádek za minutu', () => {
+  const { loginGuard } = require('../src/http');
+  let now = 1_000_000;
+  const g = loginGuard({ now: () => now });
+  assert.strictEqual(g.blocked('10.0.0.5'), false);
+  assert.strictEqual(g.fail('10.0.0.5'), true, 'první špatný pokus se zapíše');
+  for (let i = 2; i <= 9; i++) assert.strictEqual(g.fail('10.0.0.5'), false, 'další už ne');
+  assert.strictEqual(g.blocked('10.0.0.5'), false, 'devět pokusů ještě projde');
+  now += 30_000;
+  g.fail('10.0.0.5');
+  assert.strictEqual(g.blocked('10.0.0.5'), true);
+  assert.strictEqual(g.blocked('10.0.0.6'), false, 'jiná adresa zablokovaná není');
+  now += 59_000;
+  assert.strictEqual(g.blocked('10.0.0.5'), true);
+  now += 2000;
+  assert.strictEqual(g.blocked('10.0.0.5'), false, 'po minutě zase smí');
+  assert.strictEqual(g.fail('10.0.0.5'), true, 'nové okno, nový řádek v logu');
+  // Pár překlepů rozložených v čase nikoho nezablokuje
+  for (let i = 0; i < 30; i++) { now += 61_000; g.fail('10.0.0.7'); }
+  assert.strictEqual(g.blocked('10.0.0.7'), false);
+  // Počítadla nerostou bez omezení
+  for (let i = 0; i < 5000; i++) g.fail(`fd00::${i.toString(16)}`);
+  assert.ok(g.size() <= 1000, `v paměti zůstalo ${g.size()} adres`);
 });

@@ -1,9 +1,9 @@
 const test = require('node:test');
 const assert = require('node:assert');
-require('../src/i18n').setLocale('cs'); // testy ověřují české texty
+require('../src/i18n').setLocale('cs'); // Tests verify Czech text.
 const fs = require('node:fs');
 const path = require('node:path');
-const { fold, textCompare, compareValues, copyText } = require('../public/lib');
+const { fold, textCompare, compareValues, copyText, calendarDays, labelCut } = require('../public/lib');
 
 const pub = (f) => fs.readFileSync(path.join(__dirname, '..', 'public', f), 'utf8');
 
@@ -17,7 +17,7 @@ test('Knihovna: hledání bez diakritiky a české řazení', () => {
   assert.strictEqual(compareValues('', '2026-10-19'), -1);
 });
 
-// Falešný dokument pro náhradní kopírování přes textarea
+// Mock document for fallback copying through a textarea.
 function fakeDoc({ copyOk = true } = {}) {
   const doc = {
     copied: null, added: 0, removed: 0,
@@ -36,18 +36,68 @@ test('kopírování: bez navigator.clipboard (web po http) se použije textarea'
   assert.strictEqual(await copyText('http://updaterr:8080/api/webhook/radarr', { nav: {}, doc }), true);
   assert.strictEqual(doc.copied, 'http://updaterr:8080/api/webhook/radarr');
   assert.strictEqual(doc.removed, 1, 'textarea po sobě uklidí');
-  // Clipboard API odmítne (chybí oprávnění) → taky náhradní cesta
+  // Clipboard API rejects (missing permission) → fallback path as well.
   const doc2 = fakeDoc();
   const nav = { clipboard: { writeText: async () => { throw new Error('NotAllowedError'); } } };
   assert.strictEqual(await copyText('x', { nav, doc: doc2 }), true);
   assert.strictEqual(doc2.copied, 'x');
-  // Clipboard API funguje → textarea se nepoužije
+  // Clipboard API works → textarea is not used.
   const doc3 = fakeDoc();
   let got = null;
   assert.strictEqual(await copyText('y', { nav: { clipboard: { writeText: async (t) => { got = t; } } }, doc: doc3 }), true);
   assert.strictEqual(got, 'y');
   assert.strictEqual(doc3.added, 0);
   assert.strictEqual(await copyText('z', { nav: {}, doc: fakeDoc({ copyOk: false }) }), false);
+  // Otevřený modální dialog („Co je nového“): zbytek stránky je netečný, textarea musí do dialogu
+  const doc4 = fakeDoc();
+  let inDialog = 0;
+  doc4.querySelector = (sel) => (sel === 'dialog[open]' ? { appendChild: () => { inDialog++; } } : null);
+  assert.strictEqual(await copyText('git pull', { nav: {}, doc: doc4 }), true);
+  assert.deepStrictEqual([inDialog, doc4.added], [1, 0], 'textarea je v dialogu, ne v body');
+  // Původní vzhled má stejnou funkci
+  const doc5 = fakeDoc();
+  doc5.querySelector = () => null;
+  assert.strictEqual(await require('../public-classic/lib').copyText('x', { nav: {}, doc: doc5 }), true);
+  assert.strictEqual(doc5.added, 1, 'bez dialogu do body');
+});
+
+test('Zálohy: „dnes / zítra / za N dní“ se počítá podle kalendářních dní, ne po 24 hodinách', () => {
+  const now = new Date(2027, 0, 1, 9, 0).getTime();
+  const at = (...a) => new Date(...a).getTime();
+  for (const days of [calendarDays, require('../public-classic/lib').calendarDays]) {
+    assert.strictEqual(days(at(2027, 0, 1, 23, 0), now), 0, 'dnes večer není zítra');
+    assert.strictEqual(days(at(2027, 0, 2, 0, 30), now), 1);
+    assert.strictEqual(days(at(2027, 0, 2, 16, 0), now), 1, 'za 31 hodin je pořád zítra');
+    assert.strictEqual(days(at(2027, 0, 3, 8, 0), now), 2);
+    assert.strictEqual(days(at(2026, 11, 31, 22, 0), now), -1);
+    // přes změnu času má den 23 nebo 25 hodin
+    assert.strictEqual(days(at(2027, 2, 29, 12, 0), at(2027, 2, 27, 12, 0)), 2);
+  }
+});
+
+test('Log: název položky s dvojtečkou se pozná celý', () => {
+  const labels = new Set(['Avatar: The Way of Water (2022)', 'Heat (1995)', 'Avatar']);
+  const cut = (msg) => { const i = labelCut(msg, (s) => labels.has(s)); return i > 0 ? msg.slice(0, i) : null; };
+  assert.strictEqual(cut('Heat (1995): nic lepšího'), 'Heat (1995)');
+  assert.strictEqual(cut('Avatar: The Way of Water (2022): návrh – nejlepší CZ + EN'), 'Avatar', 'první známý název zleva');
+  labels.delete('Avatar');
+  assert.strictEqual(cut('Avatar: The Way of Water (2022): návrh – nejlepší CZ + EN'), 'Avatar: The Way of Water (2022)');
+  assert.strictEqual(cut('Dune: Part Two (2024): nic lepšího'), null, 'neznámá položka');
+  assert.strictEqual(cut('Knihovna synchronizována'), null);
+  assert.strictEqual(cut(': zpráva bez názvu'), null);
+});
+
+test('web: opravy platí v obou vzhledech', () => {
+  for (const d of ['public', 'public-classic']) {
+    const app = fs.readFileSync(path.join(__dirname, '..', d, 'app.js'), 'utf8');
+    assert.ok(app.includes('aboutSection()'), `${d}: sekce Informace`);
+    assert.ok(app.includes('(s.groups || []).map('), `${d}: sekce bez polí`);
+    assert.match(app, /S\.ov\?\.version\]\)\) renderSettings\(\)/, `${d}: nová verze serveru překreslí Nastavení`);
+    assert.match(app, /fold\(l\.msg\)\.includes\(q\)/, `${d}: filtr logu bez diakritiky`);
+    assert.match(app, /S\.drawer && !\$\('dialog\[open\]'\)\) closeDrawer\(\)/, `${d}: Esc v dialogu nezavírá detail`);
+    assert.ok(!/\.innerHTML !== /.test(app), `${d}: porovnání s innerHTML nikdy nesedí (prohlížeč HTML přepíše) – setHtml`);
+    assert.match(app, /sent\.startsWith\('https:\/\/github\.com\/'\)/, `${d}: adresa repozitáře jen z GitHubu`);
+  }
 });
 
 test('web: záložky mají jméno i bez textu, přepínače se na mobilu zalamují, notifikace otevře návrh s filtrem Vše', () => {
@@ -75,7 +125,7 @@ test('Nastavení: každé nastavení je ve webu právě jednou a má svou skupin
   const app = pub('app.js');
   const ui = app.slice(app.indexOf('const TORRENT_KEYS'), app.indexOf('const SET_FIELDS'));
   // Jen z .env / docker-compose, ve webu se nenastavují
-  const envOnly = ['stagingDir', 'stagingDirRadarr', 'stagingDirSonarr', 'qbitCategory'];
+  const envOnly = ['stagingDir', 'stagingDirRadarr', 'stagingDirSonarr', 'qbitCategory', 'nzbgetCategory'];
   for (const k of Object.keys(DEFAULT_SETTINGS)) {
     const n = (ui.match(new RegExp(`'${k}'`, 'g')) || []).length;
     if (envOnly.includes(k)) assert.strictEqual(n, 0, `${k} se ve webu nenastavuje`);
@@ -85,9 +135,9 @@ test('Nastavení: každé nastavení je ve webu právě jednou a má svou skupin
   const groups = [...ui.matchAll(/\['(\w+)', t\('settings\.group\.\w+'\)\]/g)].map((m) => m[1]);
   assert.deepStrictEqual(groups, ['look', 'dl', 'files', 'sys']);
   const secs = [...ui.matchAll(/\{ id: '(\w+)', grp: '(\w+)'/g)];
-  assert.strictEqual(secs.length, 13);
+  assert.strictEqual(secs.length, 14);
   for (const [, id, grp] of secs) assert.ok(groups.includes(grp), `${id} má neznámou skupinu ${grp}`);
-  // Jedna sekce na obrazovku: bez hledání je vidět jen vybraná
+  // One section per screen: without a search only the selected section is visible.
   assert.match(app, /sec\.hidden = q \? !secHit : sec\.dataset\.sec !== S\.setSec/);
 });
 
@@ -104,7 +154,7 @@ test('Nastavení: volba „kdy torrent smazat“ pozná současné hodnoty a sta
   assert.strictEqual(which({ ...base, seedRespectIndexer: true }), 'seed');
   assert.strictEqual(which({ ...base, qbitKeepTorrents: true, mergeDeleteDonor: false }), 'never', '„nikdy“ má přednost před čímkoli');
   assert.strictEqual(which({ ...base, mergeDeleteDonor: false }), null, 'donory nemazat, importované ano = vlastní kombinace');
-  // Každá volba po výběru odpovídá sama sobě
+  // Each option matches itself after selection.
   for (const [id, , , set] of TORRENT_MODE) assert.strictEqual(which({ ...base, ...set }), id);
 });
 
@@ -122,8 +172,27 @@ test('přepínač vzhledu: původní web je úplný, oba mají tlačítko a serv
   assert.match(server, /ui=classic/);
   assert.match(server, /Vary: 'Cookie'/, 'stejná adresa, jiný obsah → nesmí se míchat v mezipaměti');
   assert.match(read('Dockerfile'), /COPY public-classic \.\/public-classic/);
-  // Cookie musí sedět přesně – „ui=classical“ ani „xui=classic“ původní vzhled nezapnou
+  // Cookie must match exactly – neither "ui=classical" nor "xui=classic" enables the original layout.
   const re = /(?:^|;\s*)ui=classic(?:;|$)/;
   assert.ok(re.test('a=1; ui=classic') && re.test('ui=classic; b=2'));
   assert.ok(!re.test('ui=classical') && !re.test('xui=classic') && !re.test('ui=new'));
+});
+
+test('texty: angličtina a čeština mají stejné klíče a stejné proměnné, každý použitý klíč pro Usenet existuje', () => {
+  const root = path.join(__dirname, '..');
+  const vars = (v) => [...new Set((typeof v === 'object' ? Object.values(v) : [v]).flatMap((x) => x.match(/\{\w+\}/g) || []))].sort();
+  const load = (d, l) => JSON.parse(fs.readFileSync(path.join(root, d, `${l}.json`), 'utf8'));
+  for (const d of ['src/locales', 'public/locales', 'public-classic/locales']) {
+    const [en, cs] = [load(d, 'en'), load(d, 'cs')];
+    assert.deepStrictEqual(Object.keys(cs).sort(), Object.keys(en).sort(), d);
+    for (const k of Object.keys(en).filter((x) => /usenet|nzb|^donor\.|^merge\.set\./i.test(x))) assert.deepStrictEqual(vars(cs[k]), vars(en[k]), `${d}: ${k}`);
+  }
+  const en = load('src/locales', 'en');
+  const code = ['nzbget', 'usenet', 'donors', 'merge', 'search', 'server', 'notify'].map((f) => fs.readFileSync(path.join(root, 'src', `${f}.js`), 'utf8')).join('\n');
+  for (const [, k] of code.matchAll(/\bt\('([a-z][\w.]+)'/gi)) assert.ok(k in en, k);
+  for (const [, k] of code.matchAll(/setKey\('([\w.]+)'/g)) assert.ok(k in en && `${k}.usenet` in en, k);
+  const { verdict } = require('../src/nzbget');
+  for (const s of ['FAILURE/PAR', 'FAILURE/UNPACK', 'FAILURE/HEALTH', 'FAILURE/BAD', 'FAILURE/SCAN', 'FAILURE/MOVE', 'WARNING/PASSWORD', 'WARNING/SPACE', 'DELETED/DUPE', 'X/Y']) {
+    assert.ok(`nzbget.why.${verdict({ Status: s }).why}` in en, s);
+  }
 });

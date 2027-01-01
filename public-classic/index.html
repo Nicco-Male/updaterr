@@ -10,7 +10,7 @@
   <script>try { const t = localStorage.getItem('updaterr.theme'); if (t) document.documentElement.dataset.theme = t; } catch {}</script>
 </head>
 <body>
-  <!-- Ikony (vlastní, ve stylu Lucide) -->
+  <!-- Icons (custom, Lucide style) -->
   <svg width="0" height="0" style="position:absolute" aria-hidden="true">
     <defs>
       <symbol id="i-inbox" viewBox="0 0 24 24"><path d="M22 12h-6l-2 3h-4l-2-3H2"/><path d="M5.45 5.11 2 12v6a2 2 0 0 0 2 2h16a2 2 0 0 0 2-2v-6l-3.45-6.89A2 2 0 0 0 16.76 4H7.24a2 2 0 0 0-1.79 1.11Z"/></symbol>
@@ -47,6 +47,7 @@
       <symbol id="i-reset" viewBox="0 0 24 24"><path d="M3 12a9 9 0 1 0 2.64-6.36L3 8"/><path d="M3 3v5h5"/></symbol>
       <symbol id="i-archive" viewBox="0 0 24 24"><rect x="2" y="3" width="20" height="5" rx="1"/><path d="M4 8v11a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8M10 12h4"/></symbol>
       <symbol id="i-trash" viewBox="0 0 24 24"><path d="M3 6h18M8 6V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2M19 6l-1 14a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2L5 6M10 11v6M14 11v6"/></symbol>
+      <symbol id="i-info" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M12 11v5M12 8h.01"/></symbol>
       <symbol id="i-plug" viewBox="0 0 24 24"><path d="M12 22v-5M9 8V2M15 8V2M18 8v5a6 6 0 0 1-12 0V8Z"/></symbol>
     </defs>
   </svg>
@@ -85,11 +86,11 @@
     <section id="view-settings" class="view" hidden></section>
   </main>
 
-  <!-- Detail položky -->
+  <!-- Item details -->
   <div class="drawer-backdrop" id="drawer-backdrop" hidden></div>
   <aside class="drawer" id="drawer" aria-hidden="true" aria-labelledby="drawer-title" role="dialog"></aside>
 
-  <!-- Potvrzení -->
+  <!-- Confirmation -->
   <dialog class="modal" id="confirm">
     <form method="dialog">
       <h2 id="confirm-title"></h2>
@@ -102,7 +103,7 @@
   </dialog>
 
   <div class="toasts" id="toasts" aria-live="polite"></div>
-  <!-- Hromadná kontrola (Knihovna) -->
+  <!-- Bulk check (Library) -->
   <dialog class="modal modal-wide" id="bulk" aria-labelledby="bulk-title">
     <form method="dialog">
       <h2 id="bulk-title" data-i18n="bulk.title">Hromadná kontrola</h2>

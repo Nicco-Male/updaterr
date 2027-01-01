@@ -1,5 +1,5 @@
-// Ověření jazyka "poslechem": porovná značky zvukových stop s rozpoznanou řečí a výsledek uloží k položce
-// (item.langCheck). Platí jen pro soubory, na kterých se ověřovalo – po výměně souboru se zahodí.
+// Language verification by "listening": compare audio track tags with recognized speech and store the result on the item
+// (item.langCheck). Applies only to verified files – discard it when the file is replaced.
 const L = require('./lang');
 const S = require('./speech');
 const A = require('./audio');
@@ -8,25 +8,25 @@ const sameIds = (a, b) => JSON.stringify([...(a || [])].sort((x, y) => x - y)) =
 const LANGS = require('./languages');
 const I18N = require('./i18n');
 
-// Jazyk → značka stopy pro log a UI ("cs" → "cze")
+// Language → track tag for logs and UI ("cs" → "cze").
 const tagOut = (l) => (l === 'other' ? '?' : LANGS.tagOf(l));
 const tierText = (tier, item) => L.tierText(tier, item.origLang);
 
-// Položka ještě není ověřená (pro tyhle soubory)
+// The item has not been verified yet (for these files).
 const unverified = (item) => !item.missing && (!item.langCheck || !sameIds(item.langCheck.fileIds, item.current?.fileIds));
 
-// Ověření zapnuté a k dispozici, a položka ještě není ověřená
+// Verification is enabled and available, and the item has not been verified yet.
 function needsCheck(ctx, item) {
   return Boolean(ctx.store.settings.verifySpeech && S.available() && unverified(item));
 }
 
-// Použít uložené ověření na aktuální stav položky (volá se po každém načtení knihovny)
-// Úroveň souboru z jazyků stop podle poslechu – vždy podle aktuálně nastavených jazyků (po jejich změně
-// by uložená úroveň z doby ověření neplatila); u série nejslabší ze slyšených souborů
+// Apply saved verification to the item's current state (called after each library load).
+// File tier from track languages based on listening – always use the currently configured languages (after a change,
+// the tier stored at verification time would be invalid); for a season, use the weakest of the sampled files.
 function heardTier(lc, origLang) {
   const tiers = (lc.files || []).filter((f) => f.tracks?.length).map((f) => {
     const used = f.tracks.map((x) => x.used).filter(Boolean);
-    return L.tierOf({ pri: used.includes(L.primary()), sec: used.includes(L.secondary()) }, origLang);
+    return L.fileTier({ pri: used.includes(L.primary()), sec: used.includes(L.secondary()), langs: used }, origLang);
   });
   return tiers.length ? Math.min(...tiers) : lc.tier;
 }
@@ -52,7 +52,7 @@ function applyLangCheck(item) {
 
 const labelOf = (item) => require('./search').itemLabel(item);
 
-// Soubory k ověření: film celý, u série nejvýš 3 epizody (první, prostřední, poslední)
+// Files to verify: the entire movie, or up to 3 episodes of a season (first, middle, last).
 async function filesFor(ctx, item) {
   if (item.app === 'radarr') {
     const m = await ctx.radarr.get(`/movie/${item.arrId}`);
@@ -65,7 +65,7 @@ async function filesFor(ctx, item) {
   return pick.map((i) => ({ id: files[i].id, path: files[i].path }));
 }
 
-// Whisper na GPU a velikost modelu podle nastavení
+// Whisper GPU and model size according to settings.
 const speechOpts = (settings) => ({ gpu: Boolean(settings.useGpu), model: settings.speechModel || 'base' });
 
 async function checkFile(file, origLang, opts = {}) {
@@ -80,26 +80,34 @@ async function checkFile(file, origLang, opts = {}) {
       used: r.lang, corrected: r.corrected, ...(r.doubtful ? { doubtful: true } : {}),
     });
   }
+  // Stopy, na které poslech už nedošel, platí podle značky – jinak by z položky zmizel třeba dabing v páté stopě
+  for (const t of p.audio.slice(S.MAX_TRACKS)) tracks.push({ index: t.index, title: t.title || '', tag: t.lang || null, detected: null, used: t.lang || null, corrected: false });
   const used = tracks.map((t) => t.used).filter(Boolean);
-  const tier = L.tierOf({ pri: used.includes(L.primary()), sec: used.includes(L.secondary()) }, origLang);
+  const tier = L.fileTier({ pri: used.includes(L.primary()), sec: used.includes(L.secondary()), langs: used }, origLang);
   return { id: file.id, name: file.path.split('/').pop(), tier, tracks, audio: used.map(tagOut).join('/') || '?' };
 }
 
 /**
- * Ověří položku poslechem a uloží výsledek. Vrací { changed, before, after, langCheck }.
- * `changed` = úroveň jazyka se oproti značkám změnila.
+ * Verify the item by listening and save the result. Returns { changed, before, after, langCheck }.
+ * `changed` = language tier changed compared with the tags.
  */
 async function verify(ctx, item, { reason = I18N.t('langcheck.reason.verify') } = {}) {
   const { store } = ctx;
   const files = await filesFor(ctx, item);
   if (!files.length) return { changed: false };
   const label = labelOf(item);
+  // Radarr/Sonarr už má jiný soubor, než zná knihovna: výsledek by se zahodil (kontrola níž), tak ani neposlouchat
+  const known = new Set((item.current?.fileIds || []).map(String));
+  if (!files.every((f) => known.has(String(f.id)))) {
+    store.log('info', I18N.t('langcheck.fileUnknown', { label, reason }));
+    return { changed: false };
+  }
   const t0 = Date.now();
   const results = [];
   for (const f of files) results.push(await checkFile(f, item.origLang, speechOpts(store.settings)));
 
   const fresh = store.s.items[item.key] || item;
-  // Poslech trvá minuty – mezitím se soubor mohl vyměnit; výsledek starého souboru k novému nepřipisovat
+  // Listening takes minutes – a file may have been replaced meanwhile; do not attach the old file's result to the new one.
   const ids = new Set((fresh.current?.fileIds || []).map(String));
   if (!results.every((r) => ids.has(String(r.id)))) {
     store.log('info', I18N.t('langcheck.fileChanged', { label, reason }));
@@ -117,7 +125,7 @@ async function verify(ctx, item, { reason = I18N.t('langcheck.reason.verify') } 
     files: results,
     ms: Date.now() - t0,
   };
-  // Znovu spočítat aktuální stav ze značek a ověření použít
+  // Recompute the current state from tags and apply verification.
   if (fresh.current.tagAudio) {
     fresh.current.audio = fresh.current.tagAudio;
     fresh.current.tier = fresh.current.tagTier;
@@ -128,7 +136,7 @@ async function verify(ctx, item, { reason = I18N.t('langcheck.reason.verify') } 
   applyLangCheck(fresh);
   const after = fresh.current.tier;
 
-  // Stopy, kde poslech značce odporuje, ale ne jistě (blízké jazyky, např. CZ × SK) – neopravuje se, jen upozornit
+  // Tracks where listening contradicts the tag but is uncertain (similar languages, e.g. CZ vs SK) are not corrected; only warn.
   const doubts = [...new Set(results.flatMap((r) => r.tracks.filter((t) => t.doubtful).map((t) => I18N.t('langcheck.doubtTrack', { tag: t.tag ? tagOut(t.tag) : I18N.t('langcheck.noTag'), heard: tagOut(t.detected) || t.detected }))))];
   if (doubts.length) store.log('warn', I18N.t('langcheck.doubtful', { label, tracks: doubts.join(', '), lang: L.label(L.primary()), reason }));
   const fixes = results.flatMap((r) => r.tracks.filter((t) => t.corrected).map((t) => `${t.tag ? tagOut(t.tag) : I18N.t('langcheck.noTag')} → ${tagOut(t.used)}`));
@@ -139,7 +147,7 @@ async function verify(ctx, item, { reason = I18N.t('langcheck.reason.verify') } 
   return { changed: before !== after, before, after, langCheck: fresh.langCheck };
 }
 
-// Návrh po ověření: nechat jen kandidáty, kteří jsou pořád lepší
+// Proposal after verification: keep only candidates that are still better.
 function prune(ctx, p, item, { note } = {}) {
   const st = ctx.store.settings;
   const cur = item.current;
@@ -152,7 +160,7 @@ function prune(ctx, p, item, { note } = {}) {
     && sc(c.tier) >= sc(cur.tier) && c.res >= cur.res;
   const keep = (p.candidates || []).filter((c) => (c.kind === 'merge'
     ? needs.includes(c.mergeLang)
-    // Oprava useknutého souboru: stejný jazyk stačí, dokud je soubor pořád useknutý
+    // Truncated-file repair: the same language is sufficient while the file remains truncated.
     : (c.kind === 'repair' && cur.truncated && sc(c.tier) >= sc(cur.tier)) || sc(c.tier) > sc(cur.tier) || codecBetter(c) || (st.qualityUpgrades && c.tier === cur.tier && c.res > cur.res)));
   const removed = (p.candidates || []).length - keep.length;
   p.candidates = keep;
@@ -165,24 +173,26 @@ function prune(ctx, p, item, { note } = {}) {
   return removed;
 }
 
-// Prázdná fronta hromadného poslechu (Knihovna → Poslechnout vše)
+// Empty batch-listening queue (Library → Listen to all).
 const EMPTY_QUEUE = () => ({ items: [], total: 0, corrected: 0, failed: 0, startedAt: null });
+const SKIP_MS = 3600e3; // stejně jako u měření synchronizace: počkat na načtení knihovny
 
-// Na pozadí: ověřit položky čekajících návrhů, které vznikly bez ověření, a pak frontu hromadného poslechu
+// In the background: verify items with pending proposals created without verification, then process the batch-listening queue.
 class LangChecker {
   constructor(ctx) {
     this.ctx = ctx;
     this.running = false;
     this.current = null;
     this.verify = verify;
+    this.skipUntil = new Map(); // key → do kdy položku čekajícího návrhu nezkoušet (ověření nic nezapsalo)
     if (!ctx.store.s.langQueue?.items) ctx.store.s.langQueue = EMPTY_QUEUE();
   }
 
   get queue() { return this.ctx.store.s.langQueue; }
 
   /**
-   * Zařadit položky do hromadného poslechu. `force` = poslechnout znovu i už ověřené
-   * (třeba po přechodu na přesnější model). Vrací počet nově zařazených.
+   * Queue items for batch listening. `force` = listen again even if already verified
+   * (e.g. after switching to a more accurate model). Returns the number newly queued.
    */
   enqueueAll(keys, { force = false } = {}) {
     const q = this.queue;
@@ -211,8 +221,8 @@ class LangChecker {
     };
   }
 
-  // Další položka z fronty: co mezitím zmizelo nebo se ověřilo jinak, vypadne; položky, které se právě
-  // stahují nebo slučují, počkají
+  // Next queued item: drop anything that has disappeared or been verified elsewhere; items currently
+  // downloading or merging must wait.
   nextQueued() {
     const { store } = this.ctx;
     const q = this.queue;
@@ -223,16 +233,16 @@ class LangChecker {
 
   async tick() {
     const { store, searcher } = this.ctx;
-    if (this.running || this.current || searcher.busy || !S.available()) return;
+    if (this.running || this.current || searcher.busy || !S.available() || this.retryAt > Date.now()) return;
     const p = store.settings.verifySpeech && Object.values(store.s.proposals).find((x) => x.status === 'pending' && !x.groupKey
       && store.s.items[x.itemKey] && needsCheck(this.ctx, store.s.items[x.itemKey])
-      && !this.ctx.busyKeys().has(x.itemKey));
+      && !(this.skipUntil.get(x.itemKey) > Date.now()) && !this.ctx.busyKeys().has(x.itemKey));
     if (p) return this.check(store.s.items[p.itemKey], I18N.t('langcheck.reason.pending'));
     const had = this.queue.items.length;
     const e = this.nextQueued();
     if (e) {
       await this.check(store.s.items[e.key], I18N.t('langcheck.reason.library'), e);
-      // další hned, ať hromadný poslech netrvá zbytečně dlouho (hledání má pořád přednost)
+      // Process the next item immediately to avoid unnecessarily extending batch listening (search still has priority).
       if (this.queue.items.length) setTimeout(() => this.tick().catch((err) => store.log('error', err.message)), 1000).unref?.();
     } else if (had && !this.queue.items.length) {
       this.finished();
@@ -245,16 +255,21 @@ class LangChecker {
     this.current = item.key;
     try {
       const r = await this.verify(this.ctx, item, { reason });
+      // Nic se nezapsalo (knihovna nezná soubor, žádný soubor): jinak by se to zkoušelo každých 20 s a fronta by stála
+      if (r.langCheck) this.skipUntil.delete(item.key);
+      else this.skipUntil.set(item.key, Date.now() + SKIP_MS);
       const fresh = store.s.items[item.key] || item;
       if (r.changed) {
         for (const p of Object.values(store.s.proposals)) {
           if (p.status === 'pending' && !p.groupKey && p.itemKey === item.key) prune(this.ctx, p, fresh);
         }
-        // poslech odhalil horší jazyk, než tvrdily značky → hledat upgrade co nejdřív
+        // Listening found a worse language than the tags claimed → search for an upgrade as soon as possible.
         if (r.after < r.before) fresh.lastSearchedAt = null;
       }
       if (entry && r.langCheck?.corrected) this.queue.corrected++;
     } catch (e) {
+      // Výpadek Radarru/Sonarru není chyba souboru: položku nechat ve frontě a chvíli počkat
+      if (require('./merge').isTransient(e)) { entry = null; this.retryAt = Date.now() + 5 * 60e3; return; }
       // ať se to nezkouší pořád dokola – poznamenat neúspěch k souborům
       item.langCheck = { fileIds: item.current.fileIds, at: new Date().toISOString(), error: e.message, corrected: false };
       store.log('warn', I18N.t('search.langCheckFailed', { label: item.title, error: e.message }));
@@ -284,4 +299,4 @@ class LangChecker {
   }
 }
 
-module.exports = { speechOpts, checkFile, needsCheck, unverified, applyLangCheck, heardTier, verify, prune, LangChecker, sameIds };
+module.exports = { speechOpts, checkFile, needsCheck, unverified, applyLangCheck, verify, prune, LangChecker, sameIds };

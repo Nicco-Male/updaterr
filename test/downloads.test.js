@@ -1,6 +1,6 @@
 const test = require('node:test');
 const assert = require('node:assert');
-require('../src/i18n').setLocale('cs'); // testy ověřují české texty
+require('../src/i18n').setLocale('cs'); // Tests verify Czech text.
 const { Downloads } = require('../src/downloads');
 const { DEFAULT_SETTINGS } = require('../src/store');
 
@@ -37,7 +37,7 @@ test('magnet bez metadat (velikost 0) není "stažený" a po příchodu metadat 
   const { dl, d, removed, rec } = setup();
   await at(0, () => dl.check(d, rec({ size: 0, sizeleft: 0 })));
   assert.strictEqual(d.parts[0].state, 'downloading', 'bez metadat se nesmí čekat na import');
-  // metadata dorazila po 1 h, pak se pomalu stahuje (1 GB/h)
+  // Metadata arrived after 1 h, then downloads slowly (1 GB/h).
   await at(1 * H, () => dl.check(d, rec({ size: 10 * GB, sizeleft: 10 * GB })));
   await at(2 * H, () => dl.check(d, rec({ size: 10 * GB, sizeleft: 9 * GB })));
   await at(3.5 * H, () => dl.check(d, rec({ size: 10 * GB, sizeleft: 8 * GB })));
@@ -68,7 +68,7 @@ test('cizí stažení téhož filmu se nepřevezme: známý hash, který ve fron
   const { dl, d } = setup();
   const foreign = [{ id: 22, movieId: 7, downloadId: 'RADARR', title: 'Film.2020.EN.2160p', status: 'downloading', size: 10 * GB, sizeleft: 5 * GB }];
   assert.strictEqual(dl.findInQueue(d, d.parts[0], foreign), null);
-  // Bez hashe se odhad použije, ale hash cizího záznamu se nepřevezme (úklid by ho smazal)
+  // Without a hash, use the estimate but do not adopt the hash of an external entry (cleanup would delete it).
   delete d.parts[0].downloadId;
   await at(0, () => dl.check(d, foreign));
   assert.strictEqual(d.parts[0].guessed, true);
@@ -94,8 +94,66 @@ test('vynucený import, který ještě běží, se nepustí z fronty (úklid by 
   status = 'completed';
   assert.strictEqual(await dl.importRunning(d, { forceImportCmd: 42 }), false);
   assert.strictEqual(await dl.importRunning(d, {}), false);
-  dl.ctx.radarr.get = async () => { throw new Error('404'); };
-  assert.strictEqual(await dl.importRunning(d, { forceImportCmd: 42 }), false);
+  dl.ctx.radarr.get = async () => { throw Object.assign(new Error('404'), { status: 404 }); };
+  assert.strictEqual(await dl.importRunning(d, { forceImportCmd: 42 }), false, 'příkaz zapomenutý po restartu doběhl');
+  dl.ctx.radarr.get = async () => { throw new Error('fetch failed'); };
+  assert.strictEqual(await dl.importRunning(d, { forceImportCmd: 42 }), true, 'výpadek nic neříká – torrent nepouštět');
+});
+
+test('náhradní pokus po selhání sám nestáhne to, co vždy schvaluje člověk', () => {
+  const { retryNeedsApproval } = require('../src/downloads');
+  assert.strictEqual(retryNeedsApproval({ kind: 'upgrade', tier: 3 }, { tier: 3 }), false);
+  assert.strictEqual(retryNeedsApproval({ kind: 'cutmatch' }, { kind: 'upgrade' }), true);
+  assert.strictEqual(retryNeedsApproval({ kind: 'upgrade', otherEdition: true }, { kind: 'upgrade' }), true);
+  assert.strictEqual(retryNeedsApproval({ kind: 'upgrade', worsens: 2 }, {}), true);
+  assert.strictEqual(retryNeedsApproval({ kind: 'cutmatch', otherEdition: true }, { kind: 'cutmatch', otherEdition: true }), false, 'člověk už to schválil');
+  assert.strictEqual(retryNeedsApproval(undefined, {}), false);
+  // Sadu epizod ani horší rozlišení automat sám nestahuje (watch.js autoAllowed) – náhradní pokus taky ne
+  assert.strictEqual(retryNeedsApproval({ kind: 'language', set: true }, { kind: 'language' }), true, 'sada epizod místo balíku');
+  assert.strictEqual(retryNeedsApproval({ kind: 'language', lowerRes: true }, { kind: 'language' }), true, 'horší rozlišení');
+  assert.strictEqual(retryNeedsApproval({ kind: 'language', set: true, lowerRes: true }, { kind: 'language', set: true, lowerRes: true }), false, 'člověk už to schválil');
+});
+
+test('vynucený import: dočasná chyba Radarru se zkusí znovu za pár minut, ne až za 6 h', async () => {
+  const { dl, d, rec } = setup();
+  const MIN = 60e3;
+  const blocked = () => rec({ size: 10 * GB, sizeleft: 0, trackedDownloadState: 'importBlocked', trackedDownloadStatus: 'warning' });
+  let calls = 0;
+  let down = true;
+  dl.ctx.radarr.manualImportList = async () => {
+    calls++;
+    if (down) throw Object.assign(new Error('radarr GET /manualimport → HTTP 503'), { status: 503 });
+    return [{ path: '/dl/Film.2020.CZ.1080p.mkv', movie: { id: 7 }, quality: { quality: { name: 'WEBDL-1080p' } }, languages: [], rejections: [{ reason: 'Not an upgrade for existing movie file' }] }];
+  };
+  dl.ctx.radarr.command = async () => ({ id: 5 });
+  await at(0, () => dl.check(d, blocked()));
+  await assert.rejects(at(3 * MIN, () => dl.check(d, blocked())), /503/);
+  assert.strictEqual(calls, 1);
+  assert.strictEqual(d.parts[0].forceImportAt, undefined, 'nepovedený pokus se nepočítá jako vynucený import');
+  await at(4 * MIN, () => dl.check(d, blocked()));
+  assert.strictEqual(calls, 1, 'hned v dalším kole se Radarr znovu nezatěžuje');
+  down = false;
+  await at(14 * MIN, () => dl.check(d, blocked()));
+  assert.strictEqual(calls, 2, 'po pár minutách se zkusí znovu');
+  assert.strictEqual(d.parts[0].forceImportCmd, 5);
+  assert.strictEqual(d.parts[0].forceImportAt, 14 * MIN);
+});
+
+test('vynucený import, který pořád selhává chybou Radarru: po 15 min upozornění, zkouší se dál', async () => {
+  const { dl, d, rec } = setup();
+  const MIN = 60e3;
+  const blocked = () => rec({ size: 10 * GB, sizeleft: 0, trackedDownloadState: 'importBlocked', trackedDownloadStatus: 'warning' });
+  const notified = [];
+  let calls = 0;
+  dl.ctx.notify.download = async (x, what) => { notified.push(what); };
+  dl.ctx.radarr.manualImportList = async () => { calls++; throw new Error('fetch failed'); };
+  await at(0, () => dl.check(d, blocked()));
+  for (const m of [3, 13.5]) await assert.rejects(at(m * MIN, () => dl.check(d, blocked())), /fetch failed/);
+  await at(16 * MIN, () => dl.check(d, blocked()));
+  assert.strictEqual(d.state, 'blocked');
+  assert.deepStrictEqual(notified, ['blocked']);
+  await assert.rejects(at(24 * MIN, () => dl.check(d, blocked())), /fetch failed/);
+  assert.strictEqual(calls, 3);
 });
 
 test('výpadek qBittorrentu přes 30 min neoznačí stahování za ztracené – nejdřív se ptá qBittorrentu', async () => {
@@ -114,21 +172,21 @@ test('výpadek qBittorrentu přes 30 min neoznačí stahování za ztracené –
     },
   };
   await at(0.1 * H, () => dl.check(d, rec({ downloadId: hash.toUpperCase(), size: 10 * GB, sizeleft: 5 * GB })));
-  // qBittorrent spadl → fronta Radarru je prázdná
+  // qBittorrent crashed → Radarr queue is empty.
   await at(0.7 * H, () => dl.check(d, []));
   assert.strictEqual(d.active, true);
   assert.match(d.message, /qBittorrent neodpovídá/);
   assert.deepStrictEqual(asked[0], [hash]);
   await at(10 * H, () => dl.check(d, []));
   assert.strictEqual(d.active, true, 'dokud qBittorrent neodpovídá, nic se neodepisuje');
-  // qBittorrent běží a torrent v něm je, jen ho Radarr nevidí → chvíli počkat
+  // qBittorrent is running and has the torrent, but Radarr cannot see it → wait a while.
   qbit = 'has';
   await at(1 * H, () => dl.check(d, []));
   assert.strictEqual(d.active, true);
   await at(6.2 * H, () => dl.check(d, []));
   assert.strictEqual(d.state, 'lost', 'po 6 h už ano');
 
-  // qBittorrent odpovídá a torrent v něm není → ztraceno hned po 30 min
+  // qBittorrent responds and does not have the torrent → lost immediately after 30 min.
   const s2 = setup();
   s2.dl.ctx.qbit = { enabled: true, version: async () => 'v5', byHashes: async () => [] };
   s2.d.parts[0].downloadId = hash;

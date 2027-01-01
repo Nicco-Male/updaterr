@@ -1,14 +1,15 @@
-// Notifikace: Telegram (s tlačítky "Stáhnout" přímo ve zprávě) a/nebo ntfy.
+// Notifications: Telegram (with "Download" buttons directly in messages) and/or ntfy.
 const L = require('./lang');
 const LANGS = require('./languages');
 const { rejectProposal, candId, resolveCandidate } = require('./search');
 const I18N = require('./i18n');
+const { usenetDonor, candidateAlive, setKey } = require('./donors');
 
 const esc = (s) => String(s ?? '').replace(/[&<>]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;' })[c]);
 const gb = (b) => `${(b / 1024 ** 3).toFixed(1)} GB`;
 const flag = (c) => [c.pri && LANGS.flagOf(L.primary()), c.sec && LANGS.flagOf(L.secondary())].filter(Boolean).join('') || '❔';
 const conf = (c) => (c === 'likely' ? I18N.t('notify.conf.likely') : c === 'guess' ? I18N.t('notify.conf.guess') : '');
-// U smíšené série: " (1/6 ep. EN)" – série se hodnotí podle nejhorší epizody
+// Mixed season: " (1/6 ep. EN)" – a season is rated by its worst episode.
 const epsMixed = (cur) => {
   const n = cur?.tierCounts;
   if (!n) return '';
@@ -25,7 +26,7 @@ class Notifier {
     this.ntfyUrl = env.NTFY_URL || '';
     this.ntfyToken = env.NTFY_TOKEN || '';
     this.publicUrl = String(env.PUBLIC_URL || '').replace(/\/+$/, '');
-    // S heslem k webu nedáváme do ntfy tlačítka "Stáhnout" (heslo by putovalo přes ntfy server ke všem odběratelům)
+    // If the web interface has a password, omit "Download" ntfy buttons (the password would travel via the ntfy server to all subscribers).
     this.ntfyActions = !env.AUTH_PASSWORD;
     this.tgOffset = 0;
   }
@@ -47,7 +48,7 @@ class Notifier {
   }
 
   async ntfySend({ title, message, tags, actions, priority }) {
-    // JSON publish (hlavičky by neunesly diakritiku)
+    // JSON publish (headers would not support accented characters).
     const url = new URL(this.ntfyUrl);
     const topic = url.pathname.replace(/^\/+/, '');
     const body = { topic, title, message, tags, priority, actions };
@@ -63,11 +64,11 @@ class Notifier {
 
   candidateLine(c, i) {
     const what = c.kind === 'merge'
-      ? I18N.t('notify.cand.merge', { lang: L.label(c.mergeLang), conf: conf(c.confidence) }) + (c.parts?.length > 1 ? I18N.t('notify.cand.mergeParts', { count: c.parts.length }) : '')
+      ? I18N.t('notify.cand.merge', { lang: L.label(c.mergeLang), conf: conf(c.confidence) }) + (c.parts?.length > 1 ? I18N.t(setKey('notify.cand.mergeParts', c.parts), { count: c.parts.length }) : '')
       : c.kind === 'cutmatch'
       ? I18N.t('notify.cand.cutmatch', { lang: L.label(c.donor.mergeLang), conf: conf(c.confidence), quality: c.quality, title: esc(c.donor.title) })
       : `${flag(c)} <b>${L.tierLabel(c.tier)}</b>${conf(c.confidence)} · ${c.quality}${c.vcodecName ? ` · ${c.kind === 'codec' ? `<b>${c.vcodecName}</b>` : c.vcodecName}` : ''}${c.parts?.length > 1 ? I18N.t('notify.cand.set', { count: c.parts.length }) : ''}`;
-    return `${i + 1}. ${what} · ${c.seeders ?? '?'}↑ ${c.leechers ?? '?'}↓ · ${gb(c.size)} · ${esc(c.indexer)}\n   <code>${esc(c.title)}</code>` +
+    return `${i + 1}. ${what} · ${usenetDonor(c) ? candidateAlive(c) : `${c.seeders ?? '?'}↑ ${c.leechers ?? '?'}↓`} · ${gb(c.size)} · ${esc(c.indexer)}\n   <code>${esc(c.title)}</code>` +
       (c.warnings.length ? `\n   ⚠️ ${esc(c.warnings.join(', '))}` : '');
   }
 
@@ -124,7 +125,7 @@ class Notifier {
       await this.ntfySend({
         title: I18N.t('notify.ntfy.title', { label: p.label }),
         message: `${I18N.t('notify.ntfy.now', { tier: L.tierLabel(p.current.tier), quality: p.current.quality })}\n` +
-          p.candidates.slice(0, 3).map((x, i) => `${i + 1}. ${L.tierLabel(x.tier)} · ${x.quality} · ${I18N.t('notify.seeders', { n: x.seeders ?? '?' })} · ${gb(x.size)}\n   ${x.title}`).join('\n'),
+          p.candidates.slice(0, 3).map((x, i) => `${i + 1}. ${L.tierLabel(x.tier)} · ${x.quality} · ${candidateAlive(x)} · ${gb(x.size)}\n   ${x.title}`).join('\n'),
         tags: [c.tier === 3 ? `flag-${(LANGS.get(L.primary())?.country || 'white').toLowerCase()}` : 'arrow_up'],
         actions,
       });
@@ -132,7 +133,7 @@ class Notifier {
     await this.all([this.telegram && tg, this.ntfy && ntfy]);
   }
 
-  // Notifikační centrum ve webu – ukládá se vždy, i bez Telegramu/ntfy
+  // Web notification center – always saved, even without Telegram/ntfy.
   inboxDownload(d, event) {
     if (!this.ctx.inbox) return;
     const what = I18N.t(d.type === 'merge' ? 'notify.inbox.what.merge' : d.type === 'syncfix' ? 'notify.inbox.what.syncfix' : 'notify.inbox.what.download');
@@ -179,7 +180,7 @@ class Notifier {
     if (html) await this.send(html);
   }
 
-  // Sloučení / oprava synchronizace s odchylkou: záloha originálu zůstává, ať se to zkontroluje (backups.js)
+  // Merge/sync repair with a discrepancy: retain the original backup for review (backups.js).
   async backupReview(j) {
     const issues = j.backupCheck?.issues || [];
     this.ctx.inbox?.add({
@@ -198,8 +199,8 @@ class Notifier {
     await this.send(I18N.t(j.type === 'syncfix' ? 'notify.review.syncfix' : 'notify.review.merge', { label: esc(j.label), lines: lines.join('\n'), link }));
   }
 
-  // Kanály se posílají souběžně a nezávisle: výpadek Telegramu nesmí zastavit ntfy (a naopak).
-  // Chyby se nakonec ohlásí všechny najednou.
+  // Channels are sent concurrently and independently: Telegram failure must not stop ntfy (and vice versa).
+  // Report all errors together at the end.
   async all(senders) {
     const names = [];
     const tasks = [];
@@ -224,7 +225,7 @@ class Notifier {
     ]);
   }
 
-  // --- Telegram: příjem kliknutí na tlačítka (long polling, nepotřebuje veřejnou URL) ---
+  // --- Telegram: receive button clicks (long polling, no public URL required) ---
   async pollTelegram() {
     if (!this.telegram) return;
     for (;;) {
@@ -232,7 +233,7 @@ class Notifier {
         const updates = await this.tg('getUpdates', { offset: this.tgOffset, timeout: 50, allowed_updates: ['callback_query'] });
         for (const u of updates) {
           this.tgOffset = u.update_id + 1;
-          // Bez čekání: stahování (ověření seedů) trvá i minuty a další kliknutí by mezitím Telegramu vypršela
+          // Do not wait: downloads (seed verification) take minutes and subsequent Telegram clicks would expire in the meantime.
           if (u.callback_query) this.onCallback(u.callback_query).catch((e) => this.ctx.store.log('warn', `Telegram: ${e.message}`));
         }
       } catch (e) {
@@ -257,9 +258,9 @@ class Notifier {
     try {
       if (!p) throw new Error(I18N.t('err.proposalGone'));
       if (action === 'g') {
-        // Telegram čeká na odpověď max. pár sekund – potvrdíme hned, stahování (s ověřením seedů) poběží dál
+        // Telegram waits only a few seconds for a response – acknowledge immediately; downloads (with seed verification) continue.
         await this.tg('answerCallbackQuery', { callback_query_id: cb.id, text: I18N.t('notify.cb.grabbing') }).catch(() => {});
-        // Starší zprávy mají v tlačítku pořadí, novější ID kandidáta
+        // Older messages use candidate order in buttons, newer ones use candidate IDs.
         const idx = /^\d$/.test(ref) ? Number(ref) : resolveCandidate(p, ref);
         const d = await this.ctx.grab(pid, idx);
         footer = `\n\n${I18N.t(d.type === 'merge' ? 'notify.cb.adding' : 'notify.cb.downloading', { n: idx + 1, title: esc(d.title) })}`;

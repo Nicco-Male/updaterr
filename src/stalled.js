@@ -1,7 +1,7 @@
-// Zaseknuté torrenty v qBittorrentu (všechny kategorie, nejen Updaterr): kdo stojí bez spojení déle než
-// `qbitStallMin`, ten se zastaví a označí štítkem, aby uvolnil místo ve frontě. Každých `qbitStallRetryMin`
-// se zastavené znovu spustí – když mezitím přibyli seedeři, rozjedou se; jinak se po `qbitStallMin` zase zastaví.
-// Vynucené (force start) a ručně zastavené torrenty se nechávají být.
+// Stalled qBittorrent torrents (all categories, not just Updaterr): those disconnected for longer than
+// `qbitStallMin` are stopped and tagged to free space in the queue. Every `qbitStallRetryMin`,
+// restart stopped torrents – if seeds have appeared, they resume; otherwise stop them again after `qbitStallMin`.
+// Forced-start and manually stopped torrents are left alone.
 const { t: tr } = require('./i18n');
 
 const TAG = 'updaterr-stalled';
@@ -11,11 +11,11 @@ const STOPPED = new Set(['stoppedDL', 'pausedDL']);
 const hasTag = (t) => String(t.tags || '').split(',').map((s) => s.trim()).includes(TAG);
 
 /**
- * Rozhodne, co s torrenty udělat. `recs` = { [hash]: { name, since?, stoppedAt?, tries } } se upravuje na místě.
- * Vrací { stop: [t], start: [t], untag: [t] } a seznam událostí do logu.
+ * Decide what to do with torrents. `recs` = { [hash]: { name, since?, stoppedAt?, tries } } is modified in place.
+ * Returns { stop: [t], start: [t], untag: [t] } and a list of events to log.
  */
-// `skip` = hashe (malými písmeny) stahování Updaterru: ta mají vlastní pravidlo pro mrtvé torrenty (stallHours,
-// pak další kandidát) – zastavením by čas bez pokroku utíkal, aniž by torrent dostal šanci.
+// `skip` = hashes (lowercase) of Updaterr downloads: these have their own rule for dead torrents (stallHours,
+// then the next candidate) – stopping them would let the no-progress timer run without giving the torrent a chance.
 function plan(torrents, recs, { enabled, stallMin, retryMin, skip = new Set() }, now) {
   const out = { stop: [], start: [], untag: [], events: [] };
   const seen = new Set();
@@ -26,7 +26,7 @@ function plan(torrents, recs, { enabled, stallMin, retryMin, skip = new Set() },
     const done = Number(t.progress) >= 1;
 
     if (!enabled || done || skip.has(String(t.hash).toLowerCase())) {
-      // Vypnuto, staženo nebo stahování Updaterru → vrátit do původního stavu
+      // Disabled, downloaded or an Updaterr download → restore original state.
       if (ours) {
         if (STOPPED.has(t.state) && !done) out.start.push(t);
         out.untag.push(t);
@@ -38,6 +38,8 @@ function plan(torrents, recs, { enabled, stallMin, retryMin, skip = new Set() },
     if (STOPPED.has(t.state)) {
       if (!ours) { delete recs[t.hash]; continue; } // zastavil uživatel
       const r = recs[t.hash] ||= { name: t.name, stoppedAt: now, tries: 1 }; // štítek přežil ztrátu stavu
+      // Od našeho zastavení nebo spuštění už běžel a teď stojí → zastavil ho uživatel, nechat být
+      if (r.stoppedAt == null && r.retriedAt == null) { out.untag.push(t); delete recs[t.hash]; continue; }
       // Po spuštění je stoppedAt pryč – když torrent pořád stojí (spuštění v qBittorrentu selhalo), počítá se od pokusu
       if (now - (r.stoppedAt ?? r.retriedAt ?? now) >= retryMin * 60e3) {
         out.start.push(t);
@@ -50,6 +52,8 @@ function plan(torrents, recs, { enabled, stallMin, retryMin, skip = new Set() },
 
     if (STALLED.has(t.state)) {
       const r = recs[t.hash] ||= { name: t.name, tries: 0 };
+      delete r.stoppedAt; // běží (i když stojí bez spojení): značky našeho zásahu už neplatí
+      delete r.retriedAt;
       r.since ??= now;
       if (now - r.since >= stallMin * 60e3) {
         out.stop.push(t);
@@ -61,9 +65,11 @@ function plan(torrents, recs, { enabled, stallMin, retryMin, skip = new Set() },
       continue;
     }
 
-    // Stahuje se, čeká ve frontě, kontroluje se… – fronta nebo vynucené stahování se za zaseknutí nepočítá
+    // Downloading, queued, checking… – queued or forced downloading does not count as stalled.
     if (rec) {
       delete rec.since;
+      delete rec.stoppedAt;
+      delete rec.retriedAt;
       if (/^(downloading|forcedDL)$/.test(t.state) && Number(t.dlspeed) > 0) {
         if (rec.tries) out.events.push(tr('stall.resumed', { name: t.name }));
         delete recs[t.hash];
@@ -71,7 +77,7 @@ function plan(torrents, recs, { enabled, stallMin, retryMin, skip = new Set() },
       }
     }
   }
-  for (const h of Object.keys(recs)) if (!seen.has(h)) delete recs[h]; // torrent smazán
+  for (const h of Object.keys(recs)) if (!seen.has(h)) delete recs[h]; // torrent deleted
   return out;
 }
 
@@ -79,7 +85,7 @@ class StallGuard {
   constructor(ctx) {
     this.ctx = ctx;
     this.qbit = ctx.qbit;
-    this.tagSeen = true; // po startu jednou projít – štítky mohly zůstat z dřívějška
+    this.tagSeen = true; // check once after startup – tags may remain from an earlier run
   }
 
   get recs() { return (this.ctx.store.s.qbitStalls ||= {}); }
@@ -88,7 +94,7 @@ class StallGuard {
     const { store } = this.ctx;
     const st = store.settings;
     if (!this.qbit.enabled) return;
-    // Vypnuto a nic nezastavené → ani se neptat
+    // Disabled and nothing stopped → do not even query.
     if (!st.qbitStopStalled && !Object.keys(this.recs).length && !this.tagSeen) return;
     const list = (await this.qbit.req('torrents/info')) || [];
     this.tagSeen = list.some(hasTag);
@@ -107,17 +113,17 @@ class StallGuard {
     store.save();
   }
 
-  // Torrenty, které hlídá Updaterr sám (stahování upgradů a donory pro sloučení)
+  // Torrents Updaterr monitors itself (upgrade downloads and merge donors).
   ownHashes() {
     const { downloads, merger } = this.ctx;
     const hashes = [
       ...(downloads?.active() || []).flatMap((d) => downloads.partsOf(d).map((x) => x.downloadId)),
-      ...(merger?.active() || []).map((j) => j.hash),
+      ...(merger?.active() || []).flatMap((j) => (j.parts || [j]).map((x) => x.hash)), // sada epizod má torrent na každý díl
     ];
     return new Set(hashes.filter(Boolean).map((h) => String(h).toLowerCase()));
   }
 
-  // Přehled pro UI
+  // UI overview.
   summary() {
     const r = Object.values(this.recs);
     return { stopped: r.filter((x) => x.stoppedAt).length, watching: r.filter((x) => x.since).length };

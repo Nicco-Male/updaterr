@@ -3,7 +3,7 @@ const assert = require('node:assert');
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
-require('../src/i18n').setLocale('cs'); // testy ověřují české texty
+require('../src/i18n').setLocale('cs'); // Tests verify Czech text.
 const L = require('../src/lang');
 const { fileState, seasonState } = require('../src/library');
 const { Merger, mergeCandidates, neededLangs, altLangs, clearAlt } = require('../src/merge');
@@ -12,7 +12,7 @@ const W = require('../src/watch');
 const LC = require('../src/langcheck');
 const { DEFAULT_SETTINGS } = require('../src/store');
 
-// Knihovna s ruštinou jako dabingem a angličtinou jako druhým jazykem (issue #13)
+// Library with Russian as the dub and English as the secondary language (issue #13).
 const conf = () => L.configure({ primary: 'ru', secondary: 'en', extra: '' });
 
 const GB = 1024 ** 3;
@@ -52,7 +52,7 @@ test('co doplnit: alternativní stopa jen k jazyku, který soubor má a je ově�
   assert.deepStrictEqual(altLangs(movie({}, { altAudio: ['de'] })), [], 'jazyk, který v souboru není');
   assert.deepStrictEqual(altLangs(movie({ audioSource: 'nazev' }, { altAudio: ['ru'] })), [], 'jazyk souboru jen z názvu');
   assert.deepStrictEqual(altLangs(movie({ langs: undefined }, { altAudio: ['ru'] })), [], 'stav ze starší verze bez seznamu jazyků');
-  // Soubor jen s angličtinou: napřed chybějící dabing, pak alternativní anglická stopa
+  // English-only file: missing dub first, then an alternate English track.
   const enOnly = movie({ tier: 1, langs: ['en'] }, { altAudio: ['en'] });
   assert.deepStrictEqual(neededLangs(enOnly), ['ru', 'en']);
   const it = movie({}, { altAudio: ['ru', 'en'] });
@@ -167,7 +167,7 @@ test('sloučení alternativní stopy: přidá se druhá stopa v jazyce, stávaj�
     assert.deepStrictEqual(res.added?.lang, 'ru');
     assert.strictEqual(refs[0], 2, 'zarovnává se podle originálu (EN), ne podle stávajícího překladu');
 
-    // Výsledek, ve kterém druhá stopa v jazyce nepřibyla, neprojde
+    // A result without an added second track in the same language fails validation.
     outAudio = [tr(0, 'ru', true), tr(1, 'en')];
     const bad = await m.mergeOne(j, { path: target, fileId: 1 }, donor).then((r) => r, (e) => e);
     assert.ok(bad instanceof Error, 'chybějící nová stopa je chyba');

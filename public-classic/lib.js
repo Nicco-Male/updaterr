@@ -1,12 +1,12 @@
 'use strict';
 /* ==========================================================================
-   Pomocné funkce bez DOM – používá je app.js a dají se otestovat v Node (test/web.test.js)
+   DOM-free helper functions – used by app.js and testable in Node (test/web.test.js)
    ========================================================================== */
 
-// Bez diakritiky a malými písmeny: "Pelíšky" najde i "pelisky"
+// Remove diacritics and convert to lowercase: "Pelíšky" also matches "pelisky"
 const fold = (s) => String(s ?? '').normalize('NFD').replace(/\p{Diacritic}/gu, '').toLowerCase();
 
-// Řazení: texty podle jazyka rozhraní (česky ch za h, Č za C…), čísla a data podle hodnoty
+// Sort text according to UI locale (Czech ch after h, Č after C…), numbers and dates by value
 const uiLocale = () => globalThis.I18N?.locale || undefined;
 const textCompare = (a, b, locale = uiLocale()) => String(a).localeCompare(String(b), locale, { sensitivity: 'base', numeric: true });
 function compareValues(x, y, locale = uiLocale()) {
@@ -14,10 +14,10 @@ function compareValues(x, y, locale = uiLocale()) {
   return x > y ? 1 : x < y ? -1 : 0;
 }
 
-// Zkopírovat text: Clipboard API funguje jen na https/localhost – po http se použije skrytá textarea
+// Copy text: Clipboard API only works on https/localhost – use a hidden textarea on http
 async function copyText(text, { nav = globalThis.navigator, doc = globalThis.document } = {}) {
   if (nav?.clipboard?.writeText && globalThis.isSecureContext !== false) {
-    try { await nav.clipboard.writeText(text); return true; } catch { /* zkusit náhradní cestu */ }
+    try { await nav.clipboard.writeText(text); return true; } catch { /* try the fallback */ }
   }
   if (!doc?.body) return false;
   const ta = doc.createElement('textarea');
@@ -26,7 +26,8 @@ async function copyText(text, { nav = globalThis.navigator, doc = globalThis.doc
   ta.style.position = 'fixed';
   ta.style.top = '-1000px';
   ta.style.opacity = '0';
-  doc.body.appendChild(ta);
+  // Otevřený modální dialog dělá zbytek stránky netečným (nejde tam označit text) – textarea patří do něj
+  (doc.querySelector?.('dialog[open]') || doc.body).appendChild(ta);
   try {
     ta.select();
     return Boolean(doc.execCommand?.('copy'));
@@ -37,4 +38,11 @@ async function copyText(text, { nav = globalThis.navigator, doc = globalThis.doc
   }
 }
 
-if (typeof module !== 'undefined') module.exports = { fold, textCompare, compareValues, copyText };
+// Kolik kalendářních dní zbývá do `tm` (0 = dnes, 1 = zítra, záporné = minulost) – podle místní půlnoci,
+// ne po 24 hodinách: co vyprší dnes večer, není „zítra“
+function calendarDays(tm, now = Date.now()) {
+  const day = (x) => { const d = new Date(x); d.setHours(0, 0, 0, 0); return d; };
+  return Math.round((day(tm) - day(now)) / 86400e3);
+}
+
+if (typeof module !== 'undefined') module.exports = { fold, textCompare, compareValues, copyText, calendarDays };

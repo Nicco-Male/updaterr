@@ -1,5 +1,5 @@
-// Tabulka jazyků: kódy ISO 639-1 (= kódy Whisperu), ISO 639-2 (značky stop v MKV/MediaInfo), názvy, jak je
-// používají Radarr/Sonarr, a slova, kterými jazyk zmiňují názvy releasů.
+// Language table: ISO 639-1 codes (= Whisper codes), ISO 639-2 (MKV/MediaInfo track tags), names used by
+// Radarr/Sonarr, and words identifying languages in release names.
 //
 //   name    – anglický název jako v Radarru/Sonarru (pole languages[].name, originalLanguage.name)
 //   names   – další názvy z Radarru/Sonarru, které se počítají jako tentýž jazyk
@@ -7,14 +7,16 @@
 //   tokens  – slova v názvech releasů (malými písmeny). Schválně bez dvoupísmenných kódů, které jsou běžná
 //             slova v názvech filmů ("It", "De", "No"…), a bez trojpísmenných, které jsou anglická slova (cat, ice…).
 //   dub/sub – slova, která za/před jazykem znamenají dabing / titulky ("dabing", "napisy", "felirat"…)
+//   groups  – release groups of this language: their DUAL / MULTI means this language plus the original
 //   label   – zkratka pro UI, výchozí je kód velkými písmeny (u češtiny zažité "CZ")
 //   indexers – části názvů místních trackerů, ze kterých je release "MULTI" nejspíš i v tomhle jazyce
 //   confusable – jazyky, které si Whisper s tímhle plete (pak platí značka stopy)
 const LANGUAGES = [
   { code: 'en', name: 'English', codes: ['eng'], tokens: ['en', 'eng', 'english', 'anglicky', 'angličtina'] },
   { code: 'cs', name: 'Czech', label: 'CZ', codes: ['cze', 'ces', 'cz'],
-    tokens: ['cz', 'cze', 'ces', 'czech', 'cesky', 'česky', 'cestina', 'čeština', 'cesko', 'czk'],
-    dub: ['dab', 'dabing', 'dabingem', 'dabbing', 'zvuk'], sub: ['tit', 'titl', 'titulky', 'titulkami', 'subtitulky'],
+    tokens: ['cz', 'cze', 'ces', 'czech', 'cesky', 'česky', 'český', 'cestina', 'čeština', 'cesko', 'czk'],
+    // "CZ vložené titulky", "CZ externí titulky": the word between still speaks of subtitles
+    dub: ['dab', 'dabing', 'dabingem', 'dabbing', 'zvuk'], sub: ['tit', 'titl', 'titulky', 'titulkami', 'subtitulky', 'vlozene', 'vložené', 'externi', 'externí'],
     indexers: ['sktorrent', 'trezzor', 'cztorrent', 'czt', 'tracker.cz'], confusable: ['sk'] },
   { code: 'sk', name: 'Slovak', codes: ['slo', 'slk'], tokens: ['sk', 'slo', 'slk', 'svk', 'slovak', 'slovensky', 'slovenský', 'slovencina', 'slovenčina'],
     dub: ['dabing'], sub: ['titulky'], indexers: ['sktorrent'], confusable: ['cs'] },
@@ -42,7 +44,9 @@ const LANGUAGES = [
   { code: 'mk', name: 'Macedonian', codes: ['mac', 'mkd'], tokens: ['mkd', 'macedonian'] },
   { code: 'sq', name: 'Albanian', codes: ['alb', 'sqi'], tokens: ['albanian'] },
   { code: 'el', name: 'Greek', codes: ['gre', 'ell'], tokens: ['gre', 'ell', 'greek'] },
-  { code: 'tr', name: 'Turkish', codes: ['tur'], tokens: ['tur', 'turkish', 'turkce', 'türkçe'], dub: ['dublaj'], sub: ['altyazi', 'altyazı'] },
+  { code: 'tr', name: 'Turkish', codes: ['tur'], tokens: ['tr', 'tur', 'turkish', 'turkce', 'türkçe', 'türkce', 'turkçe'],
+    dub: ['dublaj', 'dublajli', 'dublajlı'], sub: ['altyazi', 'altyazı', 'altyazili', 'altyazılı'],
+    groups: ['turg', 'tsrg', 'turkseed', 'tork', 'hdt', 'hdturk'] },
   { code: 'sv', name: 'Swedish', codes: ['swe'], tokens: ['swe', 'swedish', 'svenska'] },
   { code: 'no', name: 'Norwegian', codes: ['nor', 'nob', 'nno'], tokens: ['norwegian', 'norsk'] },
   { code: 'da', name: 'Danish', codes: ['dan'], tokens: ['danish', 'dansk'] },
@@ -71,14 +75,14 @@ const LANGUAGES = [
   { code: 'zh', name: 'Chinese', names: ['Mandarin', 'Cantonese'], codes: ['chi', 'zho', 'cmn', 'yue'], tokens: ['chi', 'chinese', 'mandarin', 'cantonese'] },
 ];
 
-// Země pro vlajku v notifikacích (emoji z regionálních písmen), kde se neshoduje s kódem jazyka
+// Country for notification flag (regional-indicator emoji) where it differs from the language code.
 const COUNTRY = { en: 'GB', cs: 'CZ', uk: 'UA', el: 'GR', he: 'IL', ar: 'SA', fa: 'IR', hi: 'IN', bn: 'BD', ta: 'IN', te: 'IN',
   ml: 'IN', kn: 'IN', ja: 'JP', ko: 'KR', zh: 'CN', sv: 'SE', da: 'DK', et: 'EE', ca: 'ES', sq: 'AL', sl: 'SI', sr: 'RS',
   bs: 'BA', vi: 'VN', ms: 'MY', tl: 'PH', nb: 'NO' };
 
 const BY_CODE = new Map();
-const BY_TAG = new Map();      // značka stopy / název → kód
-const BY_TOKEN = new Map();    // slovo v názvu releasu → kód
+const BY_TAG = new Map();      // track tag/name → code
+const BY_TOKEN = new Map();    // word in release name → code
 for (const l of LANGUAGES) {
   l.label ??= l.code.toUpperCase();
   l.country = COUNTRY[l.code] || l.code.toUpperCase();
@@ -95,30 +99,30 @@ for (const l of LANGUAGES) {
 
 const get = (code) => BY_CODE.get(code) || null;
 
-// Značka stopy ("cze", "eng", "Czech", "pt-BR") → kód ISO 639-1; neznámé → 'other'; "und" a prázdné → null
+// Track tag ("cze", "eng", "Czech", "pt-BR") → ISO 639-1 code; unknown → 'other'; "und" and empty → null.
 function fromTag(tag) {
   const c = String(tag || '').trim().toLowerCase();
   if (!c || ['und', 'unknown', 'mis', 'zxx', 'mul', 'qaa'].includes(c)) return null;
   return BY_TAG.get(c) || BY_TAG.get(c.split(/[-_]/)[0]) || 'other';
 }
 
-// Jazyk z Radarru/Sonarru ({ name: 'Czech' }) → kód; neznámé → 'other'
+// Language from Radarr/Sonarr ({ name: 'Czech' }) → code; unknown → 'other'.
 function fromArrName(name) {
   const n = String(name || '').trim().toLowerCase();
   if (!n || n === 'unknown' || n === 'any' || n === 'original') return null;
   return BY_TAG.get(n) || 'other';
 }
 
-// Slovo z názvu releasu → kód, nebo null
+// Word from release name → code, or null.
 const fromToken = (tok) => BY_TOKEN.get(tok) || null;
 
-// Vlajka jako emoji (🇨🇿) – z kódu země
+// Flag emoji (🇨🇿) – from country code.
 const flagOf = (code) => {
   const c = get(code)?.country;
   return c ? String.fromCodePoint(...[...c].map((ch) => 0x1f1e6 + ch.charCodeAt(0) - 65)) : '';
 };
 
-// ISO 639-2/B pro značku stopy v MKV (mkvmerge --language)
+// ISO 639-2/B for the MKV track tag (mkvmerge --language).
 const tagOf = (code) => get(code)?.codes[0] || code;
 
 module.exports = { LANGUAGES, get, fromTag, fromArrName, fromToken, tagOf, flagOf };
