@@ -109,31 +109,43 @@ function recheckMs(store, item) {
   return (watchOf(store, item) ? st.watchIntervalDays : st.recheckDays) * 86400e3;
 }
 
+// Keep the fork's automatic set approval limited to the tested torrent workflow.
+// A mixed or Usenet-only set has different download and seeding semantics.
+function safeAutoSetSource(store, source) {
+  return source?.dualDonor === true && !source.lost &&
+    (source.protocol == null || source.protocol === 'torrent') &&
+    Number.isFinite(source.seeders) && source.seeders >= store.settings.autoMinSeeders;
+}
+
+function safeItalianSet(store, item, cand) {
+  if (!cand || item.app !== 'sonarr' || cand.kind !== 'merge' ||
+      L.primary() !== 'it' || cand.mergeLang !== 'it' ||
+      item.current?.tier !== 1 || !L.audioVerified(item.current) ||
+      !safeAutoSetSource(store, cand) || !Array.isArray(cand.parts) || !cand.parts.length) return false;
+  if (!cand.parts.every(p => safeAutoSetSource(store, p) && Array.isArray(p.episodeIds) &&
+      p.episodeIds.length && Array.isArray(p.episodes) &&
+      p.episodeIds.length === p.episodes.length)) return false;
+  const ids = cand.parts.flatMap(p => p.episodeIds);
+  return ids.every(Number.isInteger) && new Set(ids).size === ids.length;
+}
+
+// A primary-only goal must not silently discard existing secondary audio.
+function preservesSecondary(store, item, cand) {
+  const want = wantOf(store, item);
+  if (want?.length !== 1 || want[0] !== 'pri' || cand.kind === 'merge') return true;
+  const cur = item.current || {};
+  const hasSecondary = cur.langs?.includes(L.secondary()) ||
+    L.tierSlots(cur.tier, item.origLang).includes('sec') ||
+    (cur.tierCounts || []).some((n, tier) => n > 0 && L.tierSlots(tier, item.origLang).includes('sec'));
+  return !hasSecondary || cand.sec === true;
+}
+
 // May the best candidate download without asking?
 function autoAllowed(store, item, cand) {
   const st = store.settings;
-  if (!cand) return false;
-  if (cand.set) {
-    if (item.app !== 'sonarr' || cand.kind !== 'merge' ||
-        L.primary() !== 'it' || cand.mergeLang !== 'it' ||
-        item.current?.tier !== 1 || !L.audioVerified(item.current) ||
-        !cand.dualDonor || !Array.isArray(cand.parts) || !cand.parts.length) return false;
-    if (!cand.parts.every(p => p.dualDonor && Array.isArray(p.episodeIds) &&
-        p.episodeIds.length && Array.isArray(p.episodes) &&
-        p.episodeIds.length === p.episodes.length)) return false;
-    const ids = cand.parts.flatMap(p => p.episodeIds);
-    if (!ids.every(Number.isInteger) || new Set(ids).size !== ids.length) return false;
-  }
-  // The primary-only goal must not silently discard existing secondary audio.
-  // Non-merge releases can replace the whole file, unlike an audio merge.
+  if (!cand || (cand.set && !safeItalianSet(store, item, cand))) return false;
   const want = wantOf(store, item);
-  if (want?.length === 1 && want[0] === 'pri' && cand.kind !== 'merge') {
-    const cur = item.current || {};
-    const hasSecondary = cur.langs?.includes(L.secondary()) ||
-      L.tierSlots(cur.tier, item.origLang).includes('sec') ||
-      (cur.tierCounts || []).some((n, tier) => n > 0 && L.tierSlots(tier, item.origLang).includes('sec'));
-    if (hasSecondary && cand.sec !== true) return false;
-  }
+  if (!preservesSecondary(store, item, cand)) return false;
   // Replacing the movie with another version for dubbing (search.js cutMatchCandidates) loses the current cut.
   if (cand.kind === 'cutmatch') return false;
   // Alternative track in a language already present: the user must choose the translation.
@@ -166,4 +178,4 @@ function autoAllowed(store, item, cand) {
   return true;
 }
 
-module.exports = { watchOf, setWatch, autoWatchNew, watchFirst, wantOf, wantOverrideOf, setWant, codecOf, setCodec, recheckMs, autoAllowed };
+module.exports = { watchOf, setWatch, autoWatchNew, watchFirst, wantOf, wantOverrideOf, setWant, codecOf, setCodec, recheckMs, autoAllowed, safeAutoSetSource, safeItalianSet, preservesSecondary };

@@ -20,7 +20,8 @@ const THREADS = Math.max(1, Math.min(4, os.cpus().length - 1));
 
 const POINTS = [0.15, 0.35, 0.55, 0.75];
 const SEGMENT_SEC = 90;
-const MIN_SPEECH_SEC = 4;      // less speech in a segment → do not evaluate the segment
+const MIN_SPEECH_SEC = 4;      // méně řeči v úseku → úsek nehodnotit
+const MIN_P = 0.5;             // průměrná pravděpodobnost jazyka ve shodných úsecích, pod kterou poslech neplatí
 const MAX_TRACKS = 4;
 
 
@@ -62,7 +63,8 @@ function vote(samples) {
   const total = Object.values(score).reduce((a, b) => a + b, 0) || 1;
   const [best, bestScore] = Object.entries(score).sort((a, b) => b[1] - a[1])[0];
   const agree = used.filter((s) => s.lang === best).length;
-  return { lang: best, confidence: Math.round((bestScore / total) * 100) / 100, agree, samples: used.length };
+  // p = průměrná pravděpodobnost vítězných úseků; confidence je jen podíl hlasů (při shodě vždy 1)
+  return { lang: best, confidence: Math.round((bestScore / total) * 100) / 100, p: Math.round((bestScore / agree) * 100) / 100, agree, samples: used.length };
 }
 
 // Whisper on GPU when enabled and working; otherwise (or on GPU failure) on CPU.
@@ -95,24 +97,25 @@ async function detectStream(file, streamIndex, { duration, startTime = 0, gpu = 
       await run('ffmpeg', ['-v', 'error', '-y', '-ss', String(at), '-t', String(SEGMENT_SEC), '-i', file,
         '-map', `0:${streamIndex}`, '-ac', '1', '-ar', '16000', '-c:a', 'pcm_s16le', tmp]);
       const out = await whisper(['-m', modelPath(model), '--vad', '--vad-model', VAD_MODEL, '-l', 'auto', '-dl', '-t', String(THREADS), '-f', tmp], { gpu });
-      samples.push({ at: Math.round(at), ...parseWhisper(out) });
+      samples.push(parseWhisper(out));
     }
   } finally {
     fs.rmSync(tmp, { force: true });
   }
-  return { ...vote(samples), raw: samples };
+  return vote(samples);
 }
 
 /**
- * Decision for one track: trust the tag or the detected speech?
- *   tag      – language from tag (ISO 639-1 | 'other' | null)
- *   detected – { lang (ISO 639-1 – Whisper returns the same codes), confidence, agree, samples }
- *   origLang – original title language (ISO 639-1 | 'other')
- * Returns the language to use (ISO 639-1 | 'other' | null), and whether it is a correction.
+ * Rozhodnutí pro jednu stopu: věřit značce, nebo poslechu?
+ *   tag      – jazyk ze značky (ISO 639-1 | 'other' | null)
+ *   detected – { lang (ISO 639-1 – Whisper vrací stejné kódy), confidence, p, agree, samples }
+ *   origLang – původní jazyk titulu (ISO 639-1 | 'other')
+ * Vrací jazyk, který se má použít (ISO 639-1 | 'other' | null), a zda jde o opravu.
  */
 function reconcile(tag, detected, origLang) {
   const d = detected?.lang ? (LANGS.get(detected.lang) ? detected.lang : 'other') : null;
-  const sure = detected && detected.samples >= 2 && detected.agree >= 2 && detected.confidence >= 0.7;
+  // Shoda úseků nestačí, když si Whisper sám jazykem není jistý (p pod MIN_P)
+  const sure = detected && detected.samples >= 2 && detected.agree >= 2 && detected.confidence >= 0.7 && !(detected.p < MIN_P);
   if (!d || !sure) return { lang: tag, corrected: false };
   if (!tag) return { lang: d, corrected: true };
   if (tag === d) return { lang: tag, corrected: false };

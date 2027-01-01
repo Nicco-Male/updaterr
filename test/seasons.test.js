@@ -34,9 +34,9 @@ test('části názvu s vlastním jazykem', () => {
     { text: 'Peaky Blinders S01-S02 (CZ)', seasons: [1, 2] },
     { text: 'S03-S06 (EN)', seasons: [3, 4, 5, 6] },
   ]);
-  // do not split "(CZ/EN)"
-  assert.deepStrictEqual(S.seasonCoverage('Mr. Robot S01-S04 (CZ/EN)[1080p]').segments, []);
-  assert.deepStrictEqual(S.seasonCoverage('Dark S01-S03 (CZ/EN) + Extras').segments, []);
+  // "(CZ/EN)" se nedělí
+  assert.strictEqual(S.seasonSegments('Mr. Robot S01-S04 (CZ/EN)[1080p]').length, 1);
+  assert.strictEqual(S.seasonSegments('Dark S01-S03 (CZ/EN) + Extras').length, 1);
   assert.strictEqual(S.formatSeasons([1, 2, 3]), '01.–03.');
   assert.strictEqual(S.formatSeasons([1, 3]), '01., 03.');
   assert.strictEqual(S.formatSeasons([2]), '02.');
@@ -333,4 +333,20 @@ test('počet epizod za číslem série není rozsah ("Season 1 25 Episodes")', (
   assert.deepStrictEqual(S.parseSeasons('Série 1 10 dílů'), [1]);
   assert.deepStrictEqual(S.parseSeasons('Season 1-4'), [1, 2, 3, 4]);
   assert.deepStrictEqual(S.parseSeasons('Season.1.4.'), [1, 2, 3, 4]);
+});
+
+test('"S01 - 8 dílů" a "S01 - 5.1" jsou jedna série, "S01-S04.1080p" čtyři', () => {
+  const cases = [
+    ['Show S01 - 8 dilu (CZ)[1080p]', [1]],
+    ['Show S01 - 8 dílů (CZ)[1080p]', [1]],
+    ['Show S01 - 10 episodes 1080p', [1]],
+    ['Show S01 - 5.1 CZ 1080p', [1]],
+    ['Show S03 - 7.1 Atmos', [3]],
+    ['Show.S01-S04.1080p.WEB', [1, 2, 3, 4]],
+    ['Show.S01-04.720p.WEB', [1, 2, 3, 4]],
+    ['Show S01-S02 dily 1-20 (CZ)', [1, 2]],
+    ['Show.Season.1-4.1080p.WEB', [1, 2, 3, 4]],
+    ['Show Season 1 5.1 1080p', [1]],
+  ];
+  for (const [t, exp] of cases) assert.deepStrictEqual(S.parseSeasons(t), exp, t);
 });

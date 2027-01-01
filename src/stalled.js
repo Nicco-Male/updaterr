@@ -36,9 +36,11 @@ function plan(torrents, recs, { enabled, stallMin, retryMin, skip = new Set() },
     }
 
     if (STOPPED.has(t.state)) {
-      if (!ours) { delete recs[t.hash]; continue; } // stopped by the user
-      const r = recs[t.hash] ||= { name: t.name, stoppedAt: now, tries: 1 }; // tag survived state loss
-      // After starting, stoppedAt is cleared – if the torrent remains stopped (qBittorrent failed to start it), count from the attempt.
+      if (!ours) { delete recs[t.hash]; continue; } // zastavil uživatel
+      const r = recs[t.hash] ||= { name: t.name, stoppedAt: now, tries: 1 }; // štítek přežil ztrátu stavu
+      // Od našeho zastavení nebo spuštění už běžel a teď stojí → zastavil ho uživatel, nechat být
+      if (r.stoppedAt == null && r.retriedAt == null) { out.untag.push(t); delete recs[t.hash]; continue; }
+      // Po spuštění je stoppedAt pryč – když torrent pořád stojí (spuštění v qBittorrentu selhalo), počítá se od pokusu
       if (now - (r.stoppedAt ?? r.retriedAt ?? now) >= retryMin * 60e3) {
         out.start.push(t);
         r.retriedAt = now;
@@ -50,6 +52,8 @@ function plan(torrents, recs, { enabled, stallMin, retryMin, skip = new Set() },
 
     if (STALLED.has(t.state)) {
       const r = recs[t.hash] ||= { name: t.name, tries: 0 };
+      delete r.stoppedAt; // běží (i když stojí bez spojení): značky našeho zásahu už neplatí
+      delete r.retriedAt;
       r.since ??= now;
       if (now - r.since >= stallMin * 60e3) {
         out.stop.push(t);
@@ -64,6 +68,8 @@ function plan(torrents, recs, { enabled, stallMin, retryMin, skip = new Set() },
     // Downloading, queued, checking… – queued or forced downloading does not count as stalled.
     if (rec) {
       delete rec.since;
+      delete rec.stoppedAt;
+      delete rec.retriedAt;
       if (/^(downloading|forcedDL)$/.test(t.state) && Number(t.dlspeed) > 0) {
         if (rec.tries) out.events.push(tr('stall.resumed', { name: t.name }));
         delete recs[t.hash];
@@ -112,7 +118,7 @@ class StallGuard {
     const { downloads, merger } = this.ctx;
     const hashes = [
       ...(downloads?.active() || []).flatMap((d) => downloads.partsOf(d).map((x) => x.downloadId)),
-      ...(merger?.active() || []).map((j) => j.hash),
+      ...(merger?.active() || []).flatMap((j) => (j.parts || [j]).map((x) => x.hash)), // sada epizod má torrent na každý díl
     ];
     return new Set(hashes.filter(Boolean).map((h) => String(h).toLowerCase()));
   }

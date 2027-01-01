@@ -26,7 +26,7 @@ function needsCheck(ctx, item) {
 function heardTier(lc, origLang) {
   const tiers = (lc.files || []).filter((f) => f.tracks?.length).map((f) => {
     const used = f.tracks.map((x) => x.used).filter(Boolean);
-    return L.tierOf({ pri: used.includes(L.primary()), sec: used.includes(L.secondary()) }, origLang);
+    return L.fileTier({ pri: used.includes(L.primary()), sec: used.includes(L.secondary()), langs: used }, origLang);
   });
   return tiers.length ? Math.min(...tiers) : lc.tier;
 }
@@ -80,8 +80,10 @@ async function checkFile(file, origLang, opts = {}) {
       used: r.lang, corrected: r.corrected, ...(r.doubtful ? { doubtful: true } : {}),
     });
   }
+  // Stopy, na které poslech už nedošel, platí podle značky – jinak by z položky zmizel třeba dabing v páté stopě
+  for (const t of p.audio.slice(S.MAX_TRACKS)) tracks.push({ index: t.index, title: t.title || '', tag: t.lang || null, detected: null, used: t.lang || null, corrected: false });
   const used = tracks.map((t) => t.used).filter(Boolean);
-  const tier = L.tierOf({ pri: used.includes(L.primary()), sec: used.includes(L.secondary()) }, origLang);
+  const tier = L.fileTier({ pri: used.includes(L.primary()), sec: used.includes(L.secondary()), langs: used }, origLang);
   return { id: file.id, name: file.path.split('/').pop(), tier, tracks, audio: used.map(tagOut).join('/') || '?' };
 }
 
@@ -94,6 +96,12 @@ async function verify(ctx, item, { reason = I18N.t('langcheck.reason.verify') } 
   const files = await filesFor(ctx, item);
   if (!files.length) return { changed: false };
   const label = labelOf(item);
+  // Radarr/Sonarr už má jiný soubor, než zná knihovna: výsledek by se zahodil (kontrola níž), tak ani neposlouchat
+  const known = new Set((item.current?.fileIds || []).map(String));
+  if (!files.every((f) => known.has(String(f.id)))) {
+    store.log('info', I18N.t('langcheck.fileUnknown', { label, reason }));
+    return { changed: false };
+  }
   const t0 = Date.now();
   const results = [];
   for (const f of files) results.push(await checkFile(f, item.origLang, speechOpts(store.settings)));
@@ -167,6 +175,7 @@ function prune(ctx, p, item, { note } = {}) {
 
 // Empty batch-listening queue (Library → Listen to all).
 const EMPTY_QUEUE = () => ({ items: [], total: 0, corrected: 0, failed: 0, startedAt: null });
+const SKIP_MS = 3600e3; // stejně jako u měření synchronizace: počkat na načtení knihovny
 
 // In the background: verify items with pending proposals created without verification, then process the batch-listening queue.
 class LangChecker {
@@ -175,6 +184,7 @@ class LangChecker {
     this.running = false;
     this.current = null;
     this.verify = verify;
+    this.skipUntil = new Map(); // key → do kdy položku čekajícího návrhu nezkoušet (ověření nic nezapsalo)
     if (!ctx.store.s.langQueue?.items) ctx.store.s.langQueue = EMPTY_QUEUE();
   }
 
@@ -223,10 +233,10 @@ class LangChecker {
 
   async tick() {
     const { store, searcher } = this.ctx;
-    if (this.running || this.current || searcher.busy || !S.available()) return;
+    if (this.running || this.current || searcher.busy || !S.available() || this.retryAt > Date.now()) return;
     const p = store.settings.verifySpeech && Object.values(store.s.proposals).find((x) => x.status === 'pending' && !x.groupKey
       && store.s.items[x.itemKey] && needsCheck(this.ctx, store.s.items[x.itemKey])
-      && !this.ctx.busyKeys().has(x.itemKey));
+      && !(this.skipUntil.get(x.itemKey) > Date.now()) && !this.ctx.busyKeys().has(x.itemKey));
     if (p) return this.check(store.s.items[p.itemKey], I18N.t('langcheck.reason.pending'));
     const had = this.queue.items.length;
     const e = this.nextQueued();
@@ -245,6 +255,9 @@ class LangChecker {
     this.current = item.key;
     try {
       const r = await this.verify(this.ctx, item, { reason });
+      // Nic se nezapsalo (knihovna nezná soubor, žádný soubor): jinak by se to zkoušelo každých 20 s a fronta by stála
+      if (r.langCheck) this.skipUntil.delete(item.key);
+      else this.skipUntil.set(item.key, Date.now() + SKIP_MS);
       const fresh = store.s.items[item.key] || item;
       if (r.changed) {
         for (const p of Object.values(store.s.proposals)) {
@@ -255,7 +268,9 @@ class LangChecker {
       }
       if (entry && r.langCheck?.corrected) this.queue.corrected++;
     } catch (e) {
-      // Record failure against the files so it does not keep retrying indefinitely.
+      // Výpadek Radarru/Sonarru není chyba souboru: položku nechat ve frontě a chvíli počkat
+      if (require('./merge').isTransient(e)) { entry = null; this.retryAt = Date.now() + 5 * 60e3; return; }
+      // ať se to nezkouší pořád dokola – poznamenat neúspěch k souborům
       item.langCheck = { fileIds: item.current.fileIds, at: new Date().toISOString(), error: e.message, corrected: false };
       store.log('warn', I18N.t('search.langCheckFailed', { label: item.title, error: e.message }));
       if (entry) this.queue.failed++;
@@ -284,4 +299,4 @@ class LangChecker {
   }
 }
 
-module.exports = { speechOpts, checkFile, needsCheck, unverified, applyLangCheck, heardTier, verify, prune, LangChecker, sameIds };
+module.exports = { speechOpts, checkFile, needsCheck, unverified, applyLangCheck, verify, prune, LangChecker, sameIds };

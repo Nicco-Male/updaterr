@@ -51,7 +51,7 @@ test('Italian merge sets only auto-grab with all episode and ordinary safeguards
   const store = mkStore();
   const item = { ...season, current: { tier: 1, audioSource: 'mediainfo', langs: ['en'] } };
   const cand = { set: true, kind: 'merge', mergeLang: 'it', tier: 3, dualDonor: true, confidence: 'sure', seeders: 12,
-    parts: [{ dualDonor: true, episodeIds: [101], episodes: [1] }, { dualDonor: true, episodeIds: [102], episodes: [2] }] };
+    parts: [{ dualDonor: true, protocol: "torrent", seeders: 12, episodeIds: [101], episodes: [1] }, { dualDonor: true, protocol: "torrent", seeders: 12, episodeIds: [102], episodes: [2] }] };
   assert.equal(W.autoAllowed(store, item, cand), true);
   for (const bad of [{ kind: 'language' }, { mergeLang: 'en' }, { dualDonor: false }, { confidence: 'likely' }, { seeders: 1 },
     { otherCut: true }, { otherEdition: true }, { worsens: 1 }, { parts: [] }, { parts: [cand.parts[0], cand.parts[0]] },
@@ -69,4 +69,28 @@ test('primary-only automation cannot silently discard known secondary audio', ()
   assert.equal(W.autoAllowed(store, item, cand), false);
   assert.equal(W.autoAllowed(store, item, { ...cand, tier: 3, sec: true }), true);
   assert.equal(W.autoAllowed(store, item, { ...cand, kind: 'merge', tier: 3, mergeLang: 'it' }), true);
+});
+
+test('automatic Italian sets do not silently expand to Usenet or below-threshold parts', () => {
+  const store = mkStore();
+  const item = { ...season, current: { tier: 1, audioSource: 'mediainfo', langs: ['en'] } };
+  const part = { dualDonor: true, protocol: 'torrent', seeders: 12, episodeIds: [101], episodes: [1] };
+  const cand = { set: true, kind: 'merge', mergeLang: 'it', tier: 3, dualDonor: true, protocol: 'torrent', confidence: 'sure', seeders: 12, parts: [part] };
+  assert.equal(W.autoAllowed(store, item, cand), true);
+  for (const bad of [{ protocol: 'usenet', seeders: null }, { seeders: 2 }, { dualDonor: false }, { lost: true }, { seeders: undefined }]) {
+    const source = { ...part, ...bad };
+    assert.equal(W.safeAutoSetSource(store, source), false);
+    assert.equal(W.autoAllowed(store, item, { ...cand, parts: [source] }), false);
+  }
+  assert.equal(W.autoAllowed(store, item, { ...cand, protocol: 'usenet' }), false);
+});
+
+test('retry cannot automatically replace known secondary audio with primary only', () => {
+  const { retryNeedsApproval } = require('../src/downloads');
+  const store = mkStore();
+  const item = { ...movie, current: { tier: 1, langs: ['en'], audioSource: 'mediainfo' } };
+  const candidate = { kind: 'language', tier: 2, pri: true, sec: false };
+  assert.equal(retryNeedsApproval(candidate, { tier: 3 }, store, item), true);
+  assert.equal(retryNeedsApproval({ ...candidate, tier: 3, sec: true }, { tier: 3 }, store, item), false);
+  assert.equal(retryNeedsApproval({ ...candidate, kind: 'merge' }, { tier: 3 }, store, item), false);
 });

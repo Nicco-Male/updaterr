@@ -14,9 +14,12 @@ let SEC = 'en';
 // Additional dubbing languages are added only by merging an audio track. Full-file replacement and tier
 // are still determined only by the primary and secondary languages.
 let EXTRA = [];
+// The original counts as the second language: a Korean film with Korean audio lacks only the dub, not English
+let ORIGINAL_COUNTS = false;
 
-// Languages from settings (server calls after loading and saving settings). Empty primary means not configured yet.
-function configure({ primary, secondary, extra } = {}) {
+// Jazyky z nastavení (volá server po načtení a po uložení nastavení). Prázdný primární = ještě nenastaveno.
+function configure({ primary, secondary, extra, originalCounts = false } = {}) {
+  ORIGINAL_COUNTS = Boolean(originalCounts);
   PRI = LANGS.get(primary) ? primary : null;
   SEC = LANGS.get(secondary) && secondary !== PRI ? secondary : PRI === 'en' ? null : 'en';
   EXTRA = parseLangList(extra).known.filter((c) => c !== PRI && c !== SEC);
@@ -36,16 +39,24 @@ const label = (code) => LANGS.get(code)?.label || String(code || '?').toUpperCas
 const slotCode = (slot) => (slot === 'pri' ? PRI : slot === 'sec' ? SEC : slot);
 
 const SUB_WORDS = new Set(['sub', 'subs', 'subbed', 'subtitle', 'subtitles', 'titles', 'hardsub', 'hc', 'st', 'forced', 'srt',
+  'softsub', 'softsubs', 'subforced', 'fullsub', 'fullsubs', 'subpack',
   ...LANGS.LANGUAGES.flatMap((l) => l.sub)]);
+// I skloňované a hovorové tvary: "CZ titule", "bez CZ titulků", "CZ podtitulky", "CZ subt"
+const isSub = (w) => SUB_WORDS.has(w) || /^(?:(?:pod)?titul|subtit|subt$)/.test(w || '');
+// Tyhle znamenají titulky jen před jazykem ("MultiSub CZ SK"); "CZ EN MultiSubs" je zvuk CZ a EN s více titulky
+const SUB_BEFORE = new Set(['multisub', 'multisubs', 'msubs', 'esubs']);
 const DUB_WORDS = new Set(['dub', 'dubbed', 'dubbing', 'audio',
   'dd', 'dd2', 'dd5', 'ddp', 'ddp5', 'ddp7', 'dts', 'ac3', 'aac', 'aac2', 'eac3', 'truehd', 'atmos', 'flac', 'mp3', 'opus',
   ...LANGS.LANGUAGES.flatMap((l) => l.dub)]);
 // Words that themselves denote subtitles in a language ("VOSTFR" = original with French subtitles).
 const SUB_TOKENS = new Map(LANGS.LANGUAGES.flatMap((l) => l.subTokens.map((w) => [w, l.code])));
 
-// Short codes for splitting "CZtitulky", "ENsub", "PLdub".
+// Release groups that dub into one language: "Film 2020 1080p DUAL-TURG" is Turkish plus the original
+const GROUP_LANGS = new Map(LANGS.LANGUAGES.flatMap((l) => (l.groups || []).map((g) => [g, l.code])));
+
+// Krátké kódy pro rozdělení "CZtitulky", "ENsub", "PLdub"
 const SHORT = [...new Set(LANGS.LANGUAGES.flatMap((l) => l.tokens).filter((w) => /^[a-z]{2,3}$/.test(w)))];
-const GLUED_RE = new RegExp(`\\b(${SHORT.join('|')})(dab\\w*|dub\\w*|tit\\w*|sub\\w*)\\b`, 'g');
+const GLUED_RE = new RegExp(`\\b(${SHORT.join('|')})(dab\\w*|dub\\w*|tit\\w*|sub\\w*)\\b`, 'gi');
 
 const tierLabels = () => ({
   3: PRI && SEC ? `${label(PRI)} + ${label(SEC)}` : label(PRI || SEC),
@@ -66,65 +77,100 @@ function audioFromMediaInfo(audioLanguages) {
   return { pri: Boolean(PRI) && langs.includes(PRI), sec: Boolean(SEC) && langs.includes(SEC), langs, known: langs.length > 0, raw: audioLanguages || '' };
 }
 
-// "(DE/EN)", "ES-EN", "DE+EN": short codes we do not accept alone (de, es, it… are common words) are valid
-// in language lists joined by / - + if at least one language is unambiguous. Replace with an unambiguous word.
-const PAIR_RE = /(?<![\p{L}\p{N}])[a-z]{2,3}(?:[\/+-][a-z]{2,3})+(?![\p{L}\p{N}])/gu;
-const strongToken = (code) => LANGS.get(code)?.tokens.find((w) => langOf(w) === code) || null;
+// "(DE/EN)", "ES-EN", "DE+EN": krátké kódy, které samy nebereme (de, es, it… jsou běžná slova), platí
+// v seznamu jazyků spojeném / - +, když je v něm aspoň jeden jednoznačný jazyk. Nahradí se jednoznačným slovem.
+const PAIR_RE = /(?<![\p{L}\p{N}])[a-z]{2,3}(?:[\/+-][a-z]{2,3})+(?![\p{L}\p{N}])/giu;
+const strongToken = (code) => LANGS.get(code.toLowerCase())?.tokens.find((w) => langOf(w) === code.toLowerCase()) || null;
+// Psané velkými písmeny ("CZ", "CZSK", "GERMAN")? Malé "i" scénových názvů ("iTALiAN") se počítá taky.
+const isCaps = (w) => /\p{Lu}/u.test(w) && !/\p{Ll}/u.test(w.replace(/i/g, ''));
+// The name keeps its letter case (tokenize tells tags in capitals from words of a title), so does the replacement
+const sameCase = (src, out) => (isCaps(src) ? out.toUpperCase() : out);
 function expandPairs(s) {
+  const known = (p) => langOf(p.toLowerCase());
   return s.replace(PAIR_RE, (m) => {
     const parts = m.split(/[\/+-]/);
-    if (!parts.some((p) => langOf(p)) || !parts.every((p) => langOf(p) || strongToken(p))) return m;
-    return parts.map((p) => (langOf(p) ? p : strongToken(p))).join(' ');
+    if (!parts.some(known) || !parts.every((p) => known(p) || strongToken(p))) return m;
+    return parts.map((p) => (known(p) ? p : sameCase(p, strongToken(p)))).join(' ');
   })
-    // Standalone code in brackets – "(DE)", "[ES]", "(IT dabing)": a bracketed code denotes a language, not a word.
-    .replace(/([([])\s*([a-z]{2,3})(?=\s*[)\]]|\s+\p{L})/gu, (m, br, code) => (!langOf(code) && strongToken(code) ? `${br}${strongToken(code)}` : m));
+    // Samotný kód v závorkách – "(DE)", "[ES]", "(IT dabing)": v závorce je to označení jazyka, ne slovo
+    .replace(/([([])\s*([a-z]{2,3})(?=\s*[)\]]|\s+\p{L})/giu, (m, br, code) => (!known(code) && strongToken(code) ? `${br}${sameCase(code, strongToken(code))}` : m));
 }
 
 // Group boundaries: brackets, "+" and " - " separate title parts – "(CZ/EN)(CZ titulky)" are two distinct facts.
 const GROUP = '|';
 
 function tokenize(title) {
-  const raw = expandPairs(String(title || '').toLowerCase())
-    // Split "CZtitulky", "CZdab", "ENsub".
+  // (a name comes from an indexer: cut an absurdly long one, walking the language lists is quadratic)
+  const cased = expandPairs(String(title || '').slice(0, 1000))
+    // "CZtitulky", "CZdab", "ENsub" → rozdělit
     .replace(GLUED_RE, '$1 $2')
     .replace(/[()[\]{}+]|\s[-–]\s/g, ` ${GROUP} `)
     .split(/[^\p{L}\p{N}|]+/u)
     .filter(Boolean)
     .filter((tok, i, all) => tok !== GROUP || (i > 0 && all[i - 1] !== GROUP));
-  // "czsk", "czen", "plen" – two concatenated codes, at least one of which is a wanted language.
-  const out = [];
-  for (const tok of raw) {
+  const raw = cased.map((x) => x.toLowerCase());
+  // "czsk", "czen", "plen" – dva slepené kódy, z nichž aspoň jeden je hledaný
+  const tk = [];
+  const caps = []; // token i was written in capitals
+  // A name with no capital at all says nothing by its letter case: there every code counts as a tag, as it always did
+  const noCase = !/\p{Lu}/u.test(cased.join(''));
+  // In the title of a film and of an episode (behind S01E04) these are words, not two codes: "Tren" (train in
+  // Spanish, Turkish, Romanian) is no TR + EN, "Hunger" no HUN + GER, "Spaces" no SPA + CES. There only a tag
+  // written in capitals is split ("Film CZSK 2020"); in the title of a film never "tren" and six letters.
+  const end = raw.findIndex((x) => TITLE_END.test(x));
+  const epEnd = episodeEnd(raw, end);
+  for (const [i, tok] of raw.entries()) {
     const half = tok.length / 2;
-    if (!langOf(tok) && (tok.length === 4 || tok.length === 6)) {
+    const tag = noCase || isCaps(cased[i]);
+    const word = i < end ? !tag || tok === 'tren' || tok.length === 6 : i < epEnd && !tag;
+    if (!langOf(tok) && !word && (tok.length === 4 || tok.length === 6)) {
       const a = langOf(tok.slice(0, half));
       const b = langOf(tok.slice(half));
-      if (a && b && [a, b].some((x) => x === PRI || x === SEC)) { out.push(tok.slice(0, half), tok.slice(half)); continue; }
+      if (a && b && [a, b].some((x) => x === PRI || x === SEC)) { tk.push(tok.slice(0, half), tok.slice(half)); caps.push(tag, tag); continue; }
     }
-    out.push(tok);
+    tk.push(tok);
+    caps.push(tag);
   }
-  return out;
+  return { tk, caps };
 }
 
 // End of the work's title: year, S01/S01E02, resolution. Language abbreviations before it may be title words
 // ("En.man.som.heter.Ove.2015" is a Swedish film, not an English version).
 const TITLE_END = /^((19|20)\d\d|s\d{1,2}(e\d{1,3})?|\d{3,4}p|season|serie|staffel|saison|temporada|stagione|sezon)$/;
 
-// Find language mentions in the phrase and distinguish dubbing from subtitles.
+// Za epizodou (S01E04) bývá název dílu – sahá po rok, rozlišení nebo zdroj
+const EP_END = '(?:19|20)\\d\\d|\\d{3,4}p|web|webdl|webrip|bluray|bdrip|brrip|hdtv|pdtv|sdtv|dvdrip|hdrip|remux|uhd';
+const EP_END_TOKEN = new RegExp(`^(?:${EP_END})$`);
+// Kde název dílu končí; -1 = release není epizoda, nebo název dílu nic neukončuje (pak platí vše jako dřív)
+function episodeEnd(tk, titleEnd) {
+  if (titleEnd < 0 || !/^s\d{1,2}e\d{1,3}$/.test(tk[titleEnd])) return -1;
+  return tk.findIndex((x, i) => i > titleEnd && EP_END_TOKEN.test(x));
+}
+
+// Najde ve výrazu jazykové zmínky a rozliší, jestli jde o dabing, nebo titulky.
 function parseReleaseTitle(title) {
-  const tk = tokenize(title);
+  const { tk, caps } = tokenize(title);
   const audio = new Set();
   const subs = new Set();
   let multi = false;
   let dual = false;
+  let flagAt = -1; // where the last DUAL / MULTI stands
   const titleEnd = tk.findIndex((x) => TITLE_END.test(x));
+  const epEnd = episodeEnd(tk, titleEnd);
+  // The title holds more than languages ("[CZ] Avatar"); in "Dutch (1991)" the word is the title itself
+  const hasTitle = tk.slice(0, Math.max(0, titleEnd)).some((x) => x !== GROUP && !langOf(x));
 
   for (let i = 0; i < tk.length; i++) {
     const tok = tk[i];
-    if (tok === 'multi' || tok === 'multidub' || tok === 'multiaudio') multi = true;
-    if (tok === 'dual' || tok === 'dualaudio' || tok === '2audio') dual = true;
+    // "Multi Subs", "Dual.Subs" = více titulků, ne více zvukových stop
+    const subsOnly = isSub(tk[i + 1]);
+    if ((tok === 'multi' && !subsOnly) || tok === 'multidub' || tok === 'multiaudio') { multi = true; flagAt = i; }
+    if ((tok === 'dual' && !subsOnly) || tok === 'dualaudio' || tok === '2audio') { dual = true; flagAt = i; }
     if (SUB_TOKENS.has(tok)) { subs.add(SUB_TOKENS.get(tok)); continue; }
     const lang = langOf(tok);
     if (!lang) continue;
+    // "Pt.2" hned za názvem = Part 2, ne portugalština. "PT 5.1" (počet kanálů) portugalština je.
+    if (tok === 'pt' && i <= titleEnd + 1 && /^(\d{1,2}|i{1,3}|iv|v)$/.test(tk[i + 1] || '') && !/^\d$/.test(tk[i + 2] || '')) continue;
 
     // Forward: through a chain of languages ("cz en titulky", "cz sk dabing") up to the first non-language word
     // (the chain also ends at a group boundary).
@@ -138,19 +184,38 @@ function parseReleaseTitle(title) {
     while (k >= 0 && langOf(tk[k])) k--;
     const before = tk[k];
 
-    // A code in the work's title is valid only on its own ("[CZ] Film 2020", "Film CZ 2020") or next to subtitles/dubbing.
-    if (i < titleEnd) {
-      const explicit = SUB_WORDS.has(after) || DUB_WORDS.has(after) || SUB_WORDS.has(before);
-      if (!explicit && !(after === undefined || after === GROUP || j === titleEnd)) continue;
+    // V názvu díla platí zkratka jen samostatně ("[CZ] Film 2020", "Film CZ 2020") nebo u slova titulky/dabing
+    const explicit = isSub(after) || DUB_WORDS.has(after) || isSub(before);
+    if (i < titleEnd && !explicit) {
+      if (!(after === undefined || after === GROUP || j === titleEnd)) continue;
+      // Words of a title are written in Title Case or lower case ("Johnny English (2003)", "The.Chi.S01"), a tag in
+      // capitals ("Avatar CZ 2009", "Film.CZECH.1080p"). Another word counts only alone in brackets ("Avatar (Czech)").
+      const alone = hasTitle && (before === undefined || before === GROUP) && (after === undefined || after === GROUP);
+      if (!caps[i] && !alone) continue;
     }
+    // V názvu dílu: značka velkými písmeny platí vždy ("S01E04.CZ.AMZN.WEB-DL"), jiné slovo jen na jeho konci
+    // ("S01E04.Czech.1080p"), ne uvnitř ("S01E04.The.Czech.Connection.1080p")
+    if (i > titleEnd && i < epEnd && !explicit && !caps[i] && tk.slice(j, epEnd).some((x) => x !== GROUP)) continue;
 
     let kind = 'audio';
-    if (after && SUB_WORDS.has(after)) kind = 'sub';
-    else if (after && DUB_WORDS.has(after)) kind = 'audio';
-    else if (before && SUB_WORDS.has(before)) kind = 'sub';
+    if (after && isSub(after)) {
+      kind = 'sub';
+      // "CZ EN titulky CZ EN": the same language is not listed as subtitles twice, so the first list is the audio
+      let m = j + 1;
+      while (m < tk.length && langOf(tk[m])) m++;
+      const behind = tk.slice(j + 1, m).map(langOf);
+      if (!isSub(tk[m]) && tk.slice(k + 1, j).some((x) => behind.includes(langOf(x)))) kind = 'audio';
+    // "titulky CZ dabing EN": there the dub word speaks of the language behind it
+    } else if (after && DUB_WORDS.has(after)) kind = isSub(before) && langOf(tk[j + 1]) ? 'sub' : 'audio';
+    else if (before && (isSub(before) || SUB_BEFORE.has(before))) kind = 'sub';
     (kind === 'sub' ? subs : audio).add(lang);
   }
-  return { audio, subs, multi, dual, tokens: tk.filter((x) => x !== GROUP) };
+  // Only behind the title, and only when nothing says which languages DUAL / MULTI are
+  const group = tk.slice(Math.max(0, titleEnd)).map((x) => GROUP_LANGS.get(x)).find(Boolean);
+  // (DUAL / MULTI behind the title too: "Dual" is also the name of a film)
+  const byGroup = Boolean(group && titleEnd >= 0 && flagAt > titleEnd && !audio.size && !subs.has(group));
+  if (byGroup) audio.add(group);
+  return { audio, subs, multi, dual, byGroup, tokens: tk.filter((x) => x !== GROUP) };
 }
 
 // Evaluate the candidate (release) language.
@@ -161,7 +226,7 @@ function evaluateRelease(title, { origLang = 'en', arrLangs = [], localIndexer =
   const p = parseReleaseTitle(title);
   let pri = Boolean(PRI) && p.audio.has(PRI);
   let sec = Boolean(SEC) && p.audio.has(SEC);
-  let confidence = 'sure';
+  let confidence = p.byGroup ? 'likely' : 'sure';
   const notes = [];
   const P = label(PRI);
 
@@ -175,8 +240,9 @@ function evaluateRelease(title, { origLang = 'en', arrLangs = [], localIndexer =
   if ((p.multi || p.dual) && !(pri && sec)) {
     // DUAL/MULTI: typically original + dub.
     if (pri && SEC && origLang === SEC) { sec = true; confidence = 'likely'; notes.push(t('lang.note.multiOriginal')); }
-    // With primary-language subtitles, that language is present only in subtitles – MULTI from a local tracker then does not imply dubbing.
-    else if (PRI && !pri && localIndexer && !p.subs.has(PRI)) { pri = true; sec = sec || (Boolean(SEC) && origLang === SEC); confidence = 'guess'; notes.push(t('lang.note.multiLocal', { p: P })); }
+    // S titulky v primárním jazyce je ten jazyk jen v titulcích – MULTI z místního trackeru pak dabing nenaznačuje
+    // (a name that lists two or more languages already says what DUAL / MULTI is)
+    else if (PRI && !pri && localIndexer && !p.subs.has(PRI) && p.audio.size < 2) { pri = true; sec = sec || (Boolean(SEC) && origLang === SEC); confidence = 'guess'; notes.push(t('lang.note.multiLocal', { p: P })); }
     else if (!sec && SEC && origLang === SEC) { sec = true; confidence = confidence === 'sure' ? 'likely' : confidence; }
     // Work originally in the primary language and DUAL/MULTI: original language is among the tracks.
     else if (PRI && !pri && origLang === PRI) { pri = true; confidence = 'likely'; notes.push(t('lang.note.multiOriginalPrimary', { p: P })); }
@@ -198,7 +264,7 @@ function evaluateRelease(title, { origLang = 'en', arrLangs = [], localIndexer =
 // null = absent (or subtitles only). For additional dubs – do not infer from MULTI or original language.
 function releaseHasLang(title, code, arrLangs = []) {
   const p = parseReleaseTitle(title);
-  if (p.audio.has(code)) return 'sure';
+  if (p.audio.has(code)) return p.byGroup ? 'likely' : 'sure';
   if (p.subs.has(code)) return null;
   return (arrLangs || []).some((l) => LANGS.fromArrName(l?.name) === code) ? 'likely' : null;
 }
@@ -210,8 +276,15 @@ function tierOf({ pri, sec }, origLang = 'en') {
   return 0;
 }
 
-// Wanted languages for the item (set per series or movie). Unrestricted ordering is P + S › P › S.
-// If only one is selected, having that one is the goal and other languages are not required.
+// Tier of a file or a release with audio in `langs`. The original counts only where it is named: what a release
+// name leaves out is not known.
+function fileTier({ pri, sec, langs = [] }, origLang = 'en') {
+  const original = ORIGINAL_COUNTS && origLang !== 'other' && origLang !== PRI && langs.includes(origLang);
+  return tierOf({ pri, sec: sec || original }, origLang);
+}
+
+// Hledané jazyky položky (nastavují se u seriálu nebo filmu). Výchozí jsou oba – pořadí P + S › P › S.
+// Když vybereš jen jeden, cílem je mít ten jeden a ostatní jazyky se neřeší.
 const WANT_LANGS = ['pri', 'sec'];
 function normWant(want) {
   const w = WANT_LANGS.filter((l) => (want || []).includes(l));
@@ -312,11 +385,27 @@ function editionWarning(curTitle, relTitle) {
   return t(rel.key === 'theatrical' ? 'edition.warningLikely' : 'edition.warning', { cur: cur.label, rel: rel.label });
 }
 
-const JUNK_RE = /\b(cam|camrip|hdcam|ts|hdts|telesync|tc|telecine|hdtc|scr|screener|dvdscr|workprint|3d|sbs|hsbs|half[\s.-]?sbs|half[\s.-]?ou)\b/i;
+// "SBS.WEB-DL" is the broadcaster, not side-by-side 3D
+const JUNK_WORDS = /\b(cam|camrip|hdcam|ts|hdts|telesync|tc|telecine|hdtc|scr|screener|dvdscr|workprint|3d|sbs(?![\s._-]*web)|hsbs|half[\s.-]?sbs|half[\s.-]?ou)\b/i;
+const TITLE_END_AT = /(?<![\p{L}\p{N}])(?:(?:19|20)\d\d|s\d{1,2}(e\d{1,3})?|\d{3,4}p)(?![\p{L}\p{N}])/iu;
+const EP_END_AT = new RegExp(`(?<![\\p{L}\\p{N}])(?:${EP_END})(?![\\p{L}\\p{N}])`, 'iu');
+// The part of a name behind the title of the film, and behind the title of an episode; the whole name when nothing ends the title
+function behindTitle(title) {
+  const s = String(title || '');
+  const m = TITLE_END_AT.exec(s);
+  if (!m) return s;
+  const rest = s.slice(m.index + m[0].length);
+  const ep = m[1] ? EP_END_AT.exec(rest) : null;
+  return ep ? rest.slice(ep.index) : s.slice(m.index);
+}
+// Junk words count only behind the title: "Cam" (2018) and "Jackass 3D" are films. Called as JUNK_RE.test(title).
+// These are no words of a title, so they count anywhere ("Film.HDCAM.1080p" has no year to end the title)
+const JUNK_SURE = /\b(camrip|hdcam|hdts|telesync|telecine|hdtc|dvdscr|workprint|hsbs|half[\s.-]?sbs|half[\s.-]?ou)\b/i;
+const JUNK_RE = { test: (title) => JUNK_SURE.test(String(title || '')) || JUNK_WORDS.test(behindTitle(title)) };
 
 module.exports = {
   extra, parseLangList, releaseHasLang,
-  configure, primary, secondary, label, slotCode, tierLabel, tierLabels, tierText, tierSlots,
-  WANT_LANGS, normWant, wantLabel, wantScore, audioFromMediaInfo, parseReleaseTitle, evaluateRelease, tierOf, origLangOf,
+  configure, primary, secondary, label, slotCode, tierLabel, tierLabels, tierText,
+  WANT_LANGS, normWant, wantLabel, wantScore, audioFromMediaInfo, parseReleaseTitle, evaluateRelease, tierOf, fileTier, origLangOf,
   qualityRank, resolutionOf, resolutionFromTitle, JUNK_RE, normLangCode, audioVerified, voiceTypes, editionOf, editionWarning,
 };

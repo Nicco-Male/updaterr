@@ -5,12 +5,14 @@
 const fs = require('node:fs');
 const path = require('node:path');
 const L = require('./lang');
-const S = require('./speech');
 const A = require('./audio');
 const { newId, stagingFor } = require('./store');
 const { refreshItem } = require('./library');
+const Sidecars = require('./sidecars');
 const I18N = require('./i18n');
 const { Seeding } = require('./seeding');
+const D = require('./donors');
+const { UsenetDonors } = require('./usenet');
 
 const VIDEO_EXT = /\.(mkv|mp4|m4v|avi|ts|m2ts|mov|wmv)$/i;
 const LANGS = require('./languages');
@@ -21,7 +23,8 @@ const trackName = (code) => {
   return n.charAt(0).toLocaleUpperCase(code) + n.slice(1);
 };
 const FRESH_MS = 20 * 60e3;
-const MAX_TRANSIENT = 20;                 // consecutive transient errors (every 30 seconds) before giving up
+const MAX_TRANSIENT = 20;                 // přechodných chyb po sobě (à 30 s), než se vzdá hlídání importu
+const REMOVAL_GIVE_UP_MS = 7 * 86400e3;   // jak dlouho zkoušet smazat donor, který qBittorrent nesmazal
 
 // Radarr, Sonarr, or qBittorrent outage/restart: retry on the next tick
 function isTransient(e) {
@@ -51,14 +54,20 @@ function altLangs(item) {
   return L.audioVerified(cur) ? (item.altAudio || []).filter((c) => (cur?.langs || []).includes(c)) : [];
 }
 
-// Back up the original before importing: hardlink (no extra space while the original is in the library), otherwise copy.
-// Clean up backups according to retention: backups.js.
-// Returns 'hardlink' or 'kopie'; throw if neither works (import must not proceed).
-function backupOriginal(file, backupDir) {
+// Záloha původního souboru před importem: hardlink (dokud je originál v knihovně, nezabírá místo navíc), jinak kopie.
+// Úklid záloh podle retence: backups.js.
+// Vrací 'hardlink' | 'kopie'; když nejde ani jedno, vyhodí chybu (a pak se nesmí importovat).
+// Kopie je asynchronní: desítky GB by jinak na minuty zastavily celý server (web, /api/health, ostatní úlohy).
+async function backupOriginal(file, backupDir) {
   fs.mkdirSync(backupDir, { recursive: true });
-  const dest = path.join(backupDir, path.basename(file));
+  let dest = path.join(backupDir, path.basename(file));
   try {
-    if (fs.existsSync(dest) && fs.statSync(dest).ino === fs.statSync(file).ino) return 'hardlink';
+    const st = fs.statSync(file);
+    const there = (d) => fs.statSync(d, { throwIfNoEntry: false });
+    // Pod jménem souboru už je něco jiného (po importu je v knihovně sloučený soubor a originál jen tady, nebo kopie
+    // přerušená pádem starší verze): nikdy nepřepisovat, tenhle soubor zálohovat vedle
+    if (there(dest) && there(dest).ino !== st.ino && there(dest).size !== st.size) dest += `.${st.ino}`;
+    if (there(dest)) return there(dest).ino === st.ino ? 'hardlink' : 'kopie';
     fs.linkSync(file, dest);
     return 'hardlink';
   } catch (e) {
@@ -66,7 +75,9 @@ function backupOriginal(file, backupDir) {
       const size = fs.statSync(file).size;
       const free = fs.statfsSync(backupDir);
       if (free.bavail * free.bsize < size * 1.05) throw new Error(I18N.t('merge.backupNoSpace'));
-      fs.copyFileSync(file, dest);
+      // (přes dočasné jméno: po přerušení nezůstane pod jménem zálohy nedokončená kopie)
+      await fs.promises.copyFile(file, `${dest}.part`);
+      fs.renameSync(`${dest}.part`, dest);
       return 'kopie';
     } catch (e2) {
       throw new Error(I18N.t('merge.backupFailed', { error: e.code || e.message, error2: e2.message }));
@@ -137,6 +148,7 @@ function indexerFailing(store, indexerId) {
 // Source of a set torrent (selected or fallback): only data required for download and remembering unsuitable donors
 const partSource = (x) => ({
   guid: x.guid, indexerId: x.indexerId, indexer: x.indexer || null, title: x.title, size: x.size || 0, seeders: x.seeders ?? null,
+  protocol: D.protocolOf(x), ageDays: x.ageDays ?? null,
   infoHash: x.infoHash || null, downloadUrl: x.downloadUrl || null, magnetUrl: x.magnetUrl || null, dualDonor: x.dualDonor,
 });
 // Batch merge results: the newer result for a file (fallback source) replaces an older one
@@ -152,6 +164,7 @@ const isDonorVideo = (f) => VIDEO_EXT.test(f.name) && !/\bsample\b/i.test(f.name
 const normTitle = (t) => String(t || '').toLowerCase().normalize('NFKD').replace(/[^a-z0-9]/g, '');
 
 function releaseHash(r) {
+  if (D.isUsenet(r)) return null; // nemá info hash; 40 hex znaků v odkazu je klíč indexeru nebo jeho vlastní id
   if (/^[0-9a-f]{40}$/i.test(r?.infoHash || '')) return r.infoHash.toLowerCase();
   for (const s of [r?.magnetUrl, r?.guid, r?.downloadUrl]) {
     const m = String(s || '').match(/(?:^|[^0-9a-f])([0-9a-f]{40})(?![0-9a-f])/i);
@@ -347,9 +360,9 @@ function clearAlt(item, code) {
 
 function mergeCandidates(item, releases, ctx, h) {
   const st = ctx.store.settings;
-  if (!st.mergeEnabled || !ctx.qbit?.enabled || !stagingFor(st, item.app)) return [];
-  if (!L.audioVerified(item.current)) return []; // existing language must be verified from tracks or by listening
-  if (item.current.truncated) return []; // truncated/damaged file: do not add audio; offer replacement only
+  if (!st.mergeEnabled || !D.anyClient(ctx) || !stagingFor(st, item.app)) return [];
+  if (!L.audioVerified(item.current)) return []; // stávající jazyk musí být ověřený ze stop nebo poslechem
+  if (item.current.truncated) return []; // useknutý/poškozený soubor – zvuk se k němu nepřidává, nabídne se jen náhrada
   const want = require('./watch').wantOf(ctx.store, item);
   const main = neededLang(item, want);
   // One search, with donors for each missing language separately (goal language first, then other dubbing languages)
@@ -365,13 +378,12 @@ function donorsFor(item, releases, ctx, h, need, extra, alt = false) {
   const maxGB = item.app === 'radarr' ? st.mergeMaxDonorGB : st.maxEpisodeSizeGB * Math.max(1, item.current.files || 1);
   const out = [];
   for (const r of releases) {
-    if (r.protocol === 'usenet') continue;
+    if (!D.canDownload(ctx, r)) continue; // na torrenty je qBittorrent, na Usenet NZBGet
     if (item.app === 'sonarr' && (!r.fullSeason || (r.seasonNumber != null && r.seasonNumber !== item.season))) continue;
     if (ctx.store.s.ignoredGuids[r.guid] || badDonorOf(ctx.store, item.key, r)) continue;
     if (h.rejectionsOf(r).some((x) => h.HARD_REJECT.test(x))) continue;
     if (L.JUNK_RE.test(r.title) || /cam|telesync|telecine|workprint|dvdscr/i.test(r.quality?.quality?.source || '')) continue;
-    const seeders = Number(r.seeders) || 0;
-    if (seeders < st.minSeeders) continue;
+    if (D.isDead(r, st)) continue;
     if ((r.size || 0) / 1024 ** 3 > maxGB) continue;
     // A release from which the library file originates would add the same track twice.
     if (alt && cur.sceneName && normTitle(cur.sceneName) === normTitle(r.title)) continue;
@@ -390,8 +402,8 @@ function donorsFor(item, releases, ctx, h, need, extra, alt = false) {
       indexer: String(r.indexer || '').replace(/\s*\(Prowlarr\)\s*$/i, ''),
       title: r.title,
       size: r.size || 0,
-      seeders,
-      leechers: Number(r.leechers) || 0,
+      seeders: D.seedersOf(r),
+      leechers: D.isUsenet(r) ? null : Number(r.leechers) || 0,
       protocol: r.protocol,
       quality: item.current.quality,            // keep the existing video
       donorQuality: r.quality?.quality?.name || '?',
@@ -412,9 +424,9 @@ function donorsFor(item, releases, ctx, h, need, extra, alt = false) {
       kind: 'merge',
       mergeLang: need,
       dualDonor: dual,
-      warnings: [...(otherCut ? [I18N.t('merge.warn.otherCut', { edition: otherCut })] : []), ...(seeders < st.minSeeders * 3 ? [I18N.t('search.warn.lowSeeds')] : [])],
+      warnings: [...(otherCut ? [I18N.t('merge.warn.otherCut', { edition: otherCut })] : []), ...(D.lowSeeds(r, st) ? [I18N.t('search.warn.lowSeeds')] : [])],
       otherCut: Boolean(otherCut),
-      ageDays: Math.round(r.ageHours != null ? r.ageHours / 24 : r.age || 0),
+      ageDays: D.ageDays(r),
       infoUrl: r.infoUrl || r.commentUrl || null,
       infoHash: r.infoHash || null,
       downloadUrl: r.downloadUrl || null,
@@ -422,8 +434,8 @@ function donorsFor(item, releases, ctx, h, need, extra, alt = false) {
     });
   }
   const conf = { sure: 2, likely: 1, guess: 0 };
-  const seeds = (c) => Math.floor(Math.log2(c.seeders + 1));
-  // Save data: donor video is not used, so rank by size (250 MB buckets; resolve small differences by dual audio/seeds).
+  const seeds = D.seedRank;
+  // Šetřit data: obraz se z donoru nebere, takže rozhoduje velikost (po 250 MB, drobné rozdíly nechá na dual/seedech)
   const size = (c) => Math.round(c.size / 2.5e8);
   // Prefer donors of the same movie version (Extended with Extended): different cuts cannot be merged.
   const cut = (a, b) => Number(a.otherCut) - Number(b.otherCut);
@@ -441,6 +453,8 @@ function donorsFor(item, releases, ctx, h, need, extra, alt = false) {
   }
   return top;
 }
+
+const TRIM_FROM_S = 2; // a dub may run on this long after the picture
 
 class Merger {
   constructor(ctx) {
@@ -495,10 +509,18 @@ class Merger {
   get st() { return this.ctx.store.settings; }
   get qbit() { return this.ctx.qbit; }
   get seeding() { return (this.ctx.seeding ||= new Seeding(this.ctx)); }
+  get usenet() { return (this.ctx.usenet ||= new UsenetDonors(this.ctx)); }
+  // Klient, který stahuje daný donor (úlohu, díl sady nebo zdroj) – společné rozhraní viz donors.js
+  donors(x) { return D.isUsenet(x) ? this.usenet : (this.torrents ||= new D.TorrentDonors(this.ctx)); }
 
-  // Torrent no longer needed by the job: delete, retain, or hold until seeding is finished (seeding.js).
-  // Returns true if it remains in qBittorrent; its files must not be deleted then.
+  // Donor, který úloha už nepotřebuje: smazat, nechat nebo podržet do doseedování (seeding.js, usenet.js).
+  // Vrací true, když v qBittorrentu zůstává – jeho soubory v pracovní složce se pak nesmí mazat.
+  // (Usenetové soubory v ní nejsou, složku jim vybírá NZBGet.)
   async dispose(j, x, { remove = true } = {}) {
+    if (D.isUsenet(x)) {
+      await this.usenet.release({ ...x, title: x.title || j.title }, { tag: x.tag, label: j.label, remove });
+      return false;
+    }
     const r = await this.seeding.release({
       app: j.app, indexerId: x.indexerId ?? j.candidate?.indexerId, pack: j.app === 'sonarr' && !j.parts,
       hash: x.hash, tag: x.tag, dir: x.dir || j.dir, root: j.dir, label: j.label, title: x.title || j.title, remove,
@@ -517,7 +539,7 @@ class Merger {
   async start(proposalId, idx, { auto = false, retryOf = null } = {}) {
     const { store, notify } = this.ctx;
     const st = this.st;
-    if (!this.qbit.enabled) throw new Error(I18N.t('err.mergeNeedsQbit'));
+    if (!D.anyClient(this.ctx)) throw new Error(I18N.t('err.mergeNeedsClient'));
     const p = store.s.proposals[proposalId];
     if (!p) throw new Error(I18N.t('err.proposalNotFound'));
     if (p.status !== 'pending') throw new Error(I18N.t('err.proposalDone', { status: p.status }));
@@ -533,7 +555,8 @@ class Merger {
     if (busy.has(item.key)) throw new Error(I18N.t('err.itemBusy'));
     let cand = p.candidates?.[idx];
     if (!cand || cand.kind !== 'merge') throw new Error(I18N.t('err.candidateNotFound'));
-    if (!cand.set) { // in a set, replace an unsuitable torrent with a fallback source (grabPart)
+    if (!cand.set) { // u sady se nevhodný torrent nahradí záložním zdrojem (grabPart)
+      if (!D.canDownload(this.ctx, cand)) throw new Error(I18N.t(D.isUsenet(cand) ? 'err.mergeNeedsNzbget' : 'err.mergeNeedsQbit'));
       const bad = badDonorOf(store, item.key, cand);
       if (bad) throw new Error(I18N.t('merge.err.badDonor', { title: cand.title, reason: bad.reason }));
     }
@@ -542,7 +565,12 @@ class Merger {
       if (Date.now() - (p.searchedAt || 0) > FRESH_MS || cand.parts.some((x) => !x.downloadUrl && !x.magnetUrl)) {
         cand = await this.refreshSet(p, idx, item);
       }
-      return this.startSet(p, idx, item, cand, { auto, retryOf });
+      const automatic = auto || Boolean(retryOf?.auto);
+      // A refreshed set may have changed protocol, seeders or source.
+      if (automatic && !require('./watch').autoAllowed(store, item, cand)) {
+        throw new Error('Automatic merge set no longer satisfies approval safeguards; review the proposal.');
+      }
+      return this.startSet(p, idx, item, cand, { auto: automatic, retryOf });
     }
 
     if (Date.now() - (p.searchedAt || 0) > FRESH_MS || !cand.downloadUrl && !cand.magnetUrl) {
@@ -552,10 +580,10 @@ class Merger {
       const releases = await this.client(item.app).searchReleases(params);
       const r = releases.find((x) => x.guid === cand.guid) || releases.find((x) => x.indexerId === cand.indexerId && x.title === cand.title);
       if (!r) throw new Error(I18N.t('merge.releaseGone'));
-      cand = { ...cand, seeders: r.seeders, leechers: r.leechers, downloadUrl: r.downloadUrl, magnetUrl: r.magnetUrl };
+      cand = { ...cand, ...(D.isUsenet(cand) ? { ageDays: D.ageDays(r) } : { seeders: r.seeders, leechers: r.leechers }), downloadUrl: r.downloadUrl, magnetUrl: r.magnetUrl };
       p.candidates[idx] = cand;
       p.searchedAt = Date.now();
-      if ((Number(r.seeders) || 0) < st.minSeeders) throw new Error(I18N.t('download.torrentDied', { seeders: r.seeders || 0 }));
+      if (!D.isUsenet(cand) && (Number(r.seeders) || 0) < st.minSeeders) throw new Error(I18N.t('download.torrentDied', { seeders: r.seeders || 0 }));
     }
 
     // Determine the episodes in advance; failure after adding the torrent would leave an orphan in qBittorrent.
@@ -565,12 +593,11 @@ class Merger {
     const id = newId();
     const dir = path.join(staging, id);
     fs.mkdirSync(path.join(dir, 'donor'), { recursive: true });
+    const donor = { ...cand };
     try {
-      await this.qbit.ensureCategory(st.qbitCategory, staging);
-      await this.qbit.add({
-        downloadUrl: cand.downloadUrl, magnetUrl: cand.magnetUrl,
-        savepath: path.join(dir, 'donor'), category: st.qbitCategory, tags: `updaterr,ujob-${id}`, noShareLimits: true,
-      });
+      const client = this.donors(cand);
+      await client.prepare(staging);
+      await client.add(donor, { dir: path.join(dir, 'donor'), tags: [`ujob-${id}`] });
     } catch (e) {
       fs.rmSync(dir, { recursive: true, force: true });
       throw e;
@@ -579,7 +606,8 @@ class Merger {
       id, type: 'merge',
       itemKey: item.key, proposalId, label: p.label, app: item.app, arrId: item.arrId, season: item.season,
       title: cand.title, guid: cand.guid, candidate: cand, need: cand.mergeLang, dir,
-      ...(cand.altAudio ? { alt: true } : {}), // alternative track: language already exists in the file; add another track
+      ...(D.isUsenet(cand) ? { protocol: 'usenet', nzbId: donor.nzbId } : {}),
+      ...(cand.altAudio ? { alt: true } : {}), // alternativní stopa: jazyk v souboru už je, přidává se další
       prev: { tier: item.current.tier, audio: item.current.audio, quality: item.current.quality },
       prevFileIds: item.current.fileIds,
       episodeNumbers,
@@ -593,7 +621,7 @@ class Merger {
     p.grabbedIdx = idx;
     p.downloadId = id;
     p.updatedAt = new Date().toISOString();
-    this.log(j, 'info', I18N.t('merge.grabbing', { title: cand.title, indexer: cand.indexer, seeders: cand.seeders, auto: auto ? I18N.t('download.tag.auto') : '' }));
+    this.log(j, 'info', I18N.t('merge.grabbing', { title: cand.title, indexer: cand.indexer, alive: D.aliveText(cand), auto: auto ? I18N.t('download.tag.auto') : '' }));
     store.save();
     if (auto || retryOf) notify.download(j, 'grabbed').catch(() => {});
     return j;
@@ -604,21 +632,25 @@ class Merger {
   async refreshSet(p, idx, item) {
     const { store } = this.ctx;
     let cand = p.candidates[idx];
-    store.log('info', I18N.t('merge.set.checking', { label: p.label, count: cand.parts.length }));
+    store.log('info', I18N.t(D.setKey('merge.set.checking', cand.parts), { label: p.label, count: cand.parts.length }));
     store.countSearch();
     const releases = await this.ctx.sonarr.searchReleases({ seriesId: item.arrId, seasonNumber: item.season });
     const fresh = (x) => {
       const r = releases.find((y) => y.guid === x.guid) || releases.find((y) => y.indexerId === x.indexerId && y.title === x.title);
-      return r && { ...x, seeders: Number(r.seeders) || 0, downloadUrl: r.downloadUrl || null, magnetUrl: r.magnetUrl || null, infoHash: r.infoHash || x.infoHash || null };
+      return r && { ...x, ...(D.isUsenet(x) ? { seeders: null, ageDays: D.ageDays(r) } : { seeders: Number(r.seeders) || 0 }), downloadUrl: r.downloadUrl || null, magnetUrl: r.magnetUrl || null, infoHash: r.infoHash || x.infoHash || null };
     };
     const parts = cand.parts.map((x) => {
       const { alts = [], ...main } = x;
-      const live = [main, ...alts].map(fresh).filter((y) => y && y.seeders >= this.st.minSeeders);
-      if (!live.length) return { ...main, alts: [], lost: I18N.t('merge.set.lostSource') };
+      const live = [main, ...alts].map(fresh).filter((y) => y && D.canDownload(this.ctx, y) && !D.isDead(y, this.st));
+      if (!live.length) return { ...main, alts: [], lost: I18N.t(D.isUsenet(main) ? 'merge.set.lostUsenet' : 'merge.set.lostSource') };
       return { ...live[0], episodes: x.episodes, episodeIds: x.episodeIds, alts: live.slice(1) };
     });
-    if (parts.every((x) => x.lost)) throw new Error(I18N.t('merge.set.noneLive'));
-    cand = { ...cand, parts, seeders: Math.min(...parts.filter((x) => !x.lost).map((x) => x.seeders)) };
+    if (parts.every((x) => x.lost)) throw new Error(I18N.t(D.setKey('merge.set.noneLive', parts)));
+    const live = parts.filter((x) => !x.lost);
+    const seeders = D.minSeeders(live);
+    // Místo torrentů mohly nastoupit zdroje z Usenetu (a naopak)
+    cand = { ...cand, parts, seeders, protocol: seeders == null ? 'usenet' : 'torrent', ...(seeders == null ? { leechers: null } : {}),
+      ageDays: Math.max(...live.map((x) => x.ageDays ?? cand.ageDays ?? 0)) };
     p.candidates[idx] = cand;
     p.searchedAt = Date.now();
     return cand;
@@ -633,24 +665,25 @@ class Merger {
     const id = newId();
     const dir = path.join(stagingFor(st, item.app), id);
     const parts = cand.parts.map((x, i) => ({
-      ...partSource(x), episodes: x.episodes, alts: (x.alts || []).map(partSource),
+      ...partSource(x), episodes: x.episodes, alts: (x.alts || [])
+        .filter((alt) => !auto || require('./watch').safeAutoSetSource(store, alt)).map(partSource),
       tag: `ujob-${id}-${i + 1}`, dir: path.join(dir, 'donor', String(i + 1)), progress: 0, addedAt: Date.now(),
       ...(x.lost ? { state: 'failed', reason: `${srcLabel(x)} ${x.lost}` } : {}),
     }));
     const notes = [];
     try {
-      await this.qbit.ensureCategory(st.qbitCategory, stagingFor(st, item.app));
-      const failed = new Set(); // indexers that failed to provide a .torrent for this set
-      for (const x of parts) if (!x.state) await this.grabPart(id, x, { itemKey: item.key, failed, notes });
+      const down = await this.prepareClients(parts, stagingFor(st, item.app));
+      const failed = new Set(); // indexery, ze kterých se v téhle sadě nepodařilo stáhnout .torrent
+      for (const x of parts) if (!x.state) await this.grabPart(id, x, { itemKey: item.key, failed, down, notes });
     } catch (e) {
-      // qBittorrent unavailable: do not leave already-added set torrents orphaned in qBittorrent.
+      // Klient nedostupný: už přidané donory sady v něm nenechat jako sirotky
       await this.releaseParts({ label: p.label }, parts.filter((x) => x.added));
       fs.rmSync(dir, { recursive: true, force: true });
       throw e;
     }
     if (!parts.some((x) => !x.state)) {
       fs.rmSync(dir, { recursive: true, force: true });
-      throw new Error(I18N.t('merge.set.noneGrabbed', { reason: parts.find((x) => x.reason)?.reason || I18N.t('merge.set.unknownError') }));
+      throw new Error(I18N.t(D.setKey('merge.set.noneGrabbed', parts), { reason: parts.find((x) => x.reason)?.reason || I18N.t('merge.set.unknownError') }));
     }
     const j = {
       id, type: 'merge',
@@ -671,8 +704,8 @@ class Merger {
     p.updatedAt = new Date().toISOString();
     const live = parts.filter((x) => !x.state);
     const indexers = [...new Set(live.map((x) => x.indexer).filter(Boolean))].join(', ') || cand.indexer;
-    this.log(j, 'info', I18N.t('merge.set.grabbed', {
-      count: live.length, indexer: indexers, seeders: Math.min(...live.map((x) => x.seeders ?? 0)), auto: auto ? I18N.t('merge.autoTag') : '',
+    this.log(j, 'info', I18N.t(D.setKey('merge.set.grabbed', live), {
+      count: live.length, indexer: indexers, seeders: D.minSeeders(live), alive: this.setAlive(D.minSeeders(live)), auto: auto ? I18N.t('merge.autoTag') : '',
     }));
     for (const n of notes) this.log(j, 'warn', n);
     for (const x of parts.filter((y) => y.state === 'failed')) this.log(j, 'warn', I18N.t('merge.set.skipped', { reason: x.reason, eps: epLabel(x.episodes) }));
@@ -680,6 +713,27 @@ class Merger {
     if (auto || retryOf) notify.download(j, 'grabbed').catch(() => {});
     return j;
   }
+
+  // Připravit klienty všech zdrojů sady. Vrací { [protokol]: chyba } těch, kteří neodpovídají – jejich zdroje se
+  // přeskočí. Když nejde ani jeden, vyhodí chybu.
+  async prepareClients(parts, staging) {
+    const down = {};
+    const sources = new Map(parts.flatMap((x) => [x, ...(x.alts || [])]).filter((x) => D.canDownload(this.ctx, x)).map((x) => [D.protocolOf(x), x]));
+    let error = null;
+    for (const [protocol, x] of sources) {
+      try {
+        await this.donors(x).prepare(staging);
+      } catch (e) {
+        error ||= e;
+        down[protocol] = e.message;
+      }
+    }
+    if (error && Object.keys(down).length === sources.size) throw error;
+    return down;
+  }
+
+  // „min. 5 seedů“ do textů o sadě; sada jen z Usenetu seedy nemá
+  setAlive(seeders) { return seeders == null ? I18N.t('donor.usenet') : I18N.t('merge.set.minSeeders', { seeders }); }
 
   async cancel(id) {
     const j = this.ctx.store.s.merges[id];
@@ -718,17 +772,30 @@ class Merger {
     if (this.running) return;
     this.running = true;
     try {
+      await this.retryRemovals().catch((e) => this.ctx.store.log('warn', e.message));
       for (const j of this.active()) {
         try {
           if (j.cancelRequested) { await this.cancelNow(j); continue; }
           if (j.state === 'downloading') await this.checkDownload(j);
           if (j.cancelRequested && j.active && j.state !== 'processing' && j.state !== 'importing') { await this.cancelNow(j); continue; }
+          if (j.state === 'ready' && j.waitUntil > Date.now()) continue; // pauza po chybě služby, viz níž
           if (j.state === 'ready') await this.process(j);
           if (j.state === 'importing') await this.checkImport(j);
           j.transientErrors = 0;
+          delete j.waits;
+          delete j.waitUntil;
         } catch (e) {
-          if (isTransient(e) && (j.transientErrors = (j.transientErrors || 0) + 1) < MAX_TRANSIENT) {
-            if (j.state === 'processing') j.state = 'ready';
+          // Stahování a zpracování na službu počká, jak dlouho bude třeba (úloha to říká a jde zrušit): vzdát to by
+          // smazalo stažený donor, a bez qBittorrentu ani to ne. Jen import se vzdává – neví se, jestli proběhl.
+          j.transientErrors = j.state === 'importing' ? (j.transientErrors || 0) + 1 : 0;
+          if (isTransient(e) && j.transientErrors < MAX_TRANSIENT) {
+            if (j.state === 'processing') {
+              j.state = 'ready';
+              // Další pokus může znamenat celé sloučení znovu: mezi pokusy čekat čím dál déle (30 s … 10 min),
+              // ať služba, která pořád vrací chybu, nenechá disk slučovat dokola
+              j.waits = (j.waits || 0) + 1;
+              j.waitUntil = Date.now() + Math.min(10 * 60e3, 30e3 * 2 ** (j.waits - 1));
+            }
             j.message = I18N.t('common.waitingForService', { error: e.message });
           } else {
             await this.fail(j, e.message).catch((e2) => {
@@ -758,7 +825,7 @@ class Merger {
       const m = await this.ctx.radarr.get(`/movie/${j.arrId}`);
       const f = m.movieFile;
       if (!f || has(f)) return [];
-      return [{ fileId: f.id, path: f.path, quality: f.quality, releaseGroup: f.releaseGroup, episodeIds: null, episodeNumbers: [] }];
+      return [{ fileId: f.id, path: f.path, quality: f.quality, releaseGroup: f.releaseGroup, sceneName: f.sceneName, episodeIds: null, episodeNumbers: [] }];
     }
     const [eps, files] = await Promise.all([
       this.ctx.sonarr.get('/episode', { seriesId: j.arrId }),
@@ -773,7 +840,7 @@ class Merger {
     return files
       .filter((f) => byFile.has(f.id) && !has(f))
       .map((f) => ({
-        fileId: f.id, path: f.path, quality: f.quality, releaseGroup: f.releaseGroup,
+        fileId: f.id, path: f.path, quality: f.quality, releaseGroup: f.releaseGroup, sceneName: f.sceneName,
         episodeIds: byFile.get(f.id).map((e) => e.id), episodeNumbers: byFile.get(f.id).map((e) => e.episodeNumber),
       }));
   }
@@ -803,15 +870,22 @@ class Merger {
     return part.episodes?.length === 1 ? { s: season, e: part.episodes[0] } : null;
   }
 
-  // Add a set torrent to qBittorrent: first the selected source, then fallbacks if it fails (HTTP 429, dead link).
-  // Try indexers currently refusing downloads last. If none works, skip that set part.
-  async grabPart(jobId, x, { itemKey, failed = new Set(), notes = [] } = {}) {
+  // Přidat torrent sady do qBittorrentu: napřed vybraný zdroj, když nejde stáhnout (HTTP 429, mrtvý odkaz), další
+  // záložní. Indexery, které teď stahování odmítají, až nakonec. Nevyjde žádný → díl sady se vynechá.
+  async grabPart(jobId, x, { itemKey, failed = new Set(), down: noClient = {}, notes = [], altsOnly = false } = {}) {
     const { store } = this.ctx;
-    const st = this.st;
     const down = (y) => failed.has(y.indexerId) || indexerFailing(store, y.indexerId);
     const errors = [];
-    // Skip sources that have already failed (unsuitable donors).
-    const queue = [partSource(x), ...(x.alts || [])].filter((y) => {
+    // Zdroje, které už jednou neprošly (nevhodný donor), přeskočit
+    const queue = [...(altsOnly ? [] : [partSource(x)]), ...(x.alts || [])].filter((y) => {
+      if (!D.canDownload(this.ctx, y)) {
+        errors.push(I18N.t(D.isUsenet(y) ? 'err.mergeNeedsNzbget' : 'err.mergeNeedsQbit'));
+        return false;
+      }
+      if (noClient[D.protocolOf(y)]) {
+        errors.push(`${srcLabel(y)}: ${noClient[D.protocolOf(y)]}`);
+        return false;
+      }
       const bad = badDonorOf(store, itemKey, y);
       if (bad) errors.push(I18N.t('merge.set.badSource', { src: srcLabel(y), reason: bad.reason }));
       return !bad;
@@ -820,10 +894,7 @@ class Merger {
     for (const [n, src] of queue.entries()) {
       try {
         fs.mkdirSync(x.dir, { recursive: true });
-        await this.qbit.add({
-          downloadUrl: src.downloadUrl, magnetUrl: src.magnetUrl,
-          savepath: x.dir, category: st.qbitCategory, tags: `updaterr,ujob-${jobId},${x.tag}`, noShareLimits: true,
-        });
+        await this.donors(src).add(src, { dir: x.dir, tags: [`ujob-${jobId}`, x.tag] });
       } catch (e) {
         noteGrab(store, src, e);
         if (e.code === 'fetch') failed.add(src.indexerId);
@@ -831,7 +902,7 @@ class Merger {
         continue;
       }
       noteGrab(store, src);
-      Object.assign(x, partSource(src));
+      Object.assign(x, partSource(src), src.nzbId ? { nzbId: src.nzbId } : {});
       x.alts = queue.slice(n + 1);
       x.added = true;
       x.addedAt = Date.now();
@@ -846,10 +917,18 @@ class Merger {
 
   // Set part failed (did not download, disappeared, mismatch): delete it and try its next fallback source if available.
   async swapPart(j, x, reason) {
+    // Složku NZBGetu tu není vidět – další stažení z Usenetu by dopadlo stejně
+    if (x.keepDownload) x.alts = (x.alts || []).filter((y) => !D.isUsenet(y));
     if (!x.alts?.length) return false;
     const { store } = this.ctx;
     let stays = false;
-    try { stays = await this.dispose(j, { ...x, hash: null }); } catch { /* will be deleted during job cleanup */ }
+    try {
+      stays = await this.dispose(j, { ...x, hash: null });
+    } catch {
+      stays = !D.isUsenet(x); // nevíme, jestli torrent zůstal → soubory mu nechat, smaže se při úklidu úlohy
+    }
+    // Torrent, který zůstává, už k dílu nepatří – úklid úlohy (cleanup) mu ale nesmí smazat soubory
+    if (stays) x.oldTorrents = [...(x.oldTorrents || []), { tag: x.tag, dir: x.dir, title: x.title, indexerId: x.indexerId }];
     const was = srcLabel(x);
     x.oldTags = [...(x.oldTags || []), x.tag];
     x.swaps = (x.swaps || 0) + 1;
@@ -858,10 +937,11 @@ class Merger {
     else if (x.dir) fs.rmSync(x.dir, { recursive: true, force: true });
     x.tag = `ujob-${j.id}-${j.parts.indexOf(x) + 1}-${x.swaps}`;
     x.history = [...(x.history || []), { title: x.title, indexer: x.indexer || null, reason }];
-    for (const k of ['state', 'reason', 'hash', 'savePath', 'hashChecked', 'filesSelected', 'shareUnlimited', 'complete', 'attempted', 'released', 'lastProgressAt', 'lastLeft']) delete x[k];
+    for (const k of ['state', 'reason', 'hash', 'savePath', 'hashChecked', 'filesSelected', 'shareUnlimited', 'complete', 'attempted', 'released', 'lastProgressAt', 'lastLeft', 'lastStep', 'nzbId', 'destDir', 'pathMissingAt', 'keepDownload']) delete x[k];
     x.progress = 0;
     const notes = [];
-    const ok = await this.grabPart(j.id, x, { itemKey: j.itemKey, notes });
+    // Usenet: stejný release znovu nezkoušet, ani když za neúspěch nemůže (plný disk) – stahoval by se pořád dokola
+    const ok = await this.grabPart(j.id, x, { itemKey: j.itemKey, notes, altsOnly: D.isUsenet(x) });
     if (!ok) {
       x.reason = I18N.t('merge.set.moreSources', { reason, errors: x.reason });
       return false;
@@ -880,73 +960,63 @@ class Merger {
   async checkSetDownload(j) {
     const st = this.st;
     const now = Date.now();
-    let size = 0, left = 0, done = 0, seeds = Infinity, speed = 0;
-    for (const x of j.parts) {
-      if (x.state) continue; // skipped or already processed in an earlier batch
-      const t = await this.qbit.byTag(x.tag);
-      if (!t) {
-        if (x.hash) await this.dropPart(j, x, I18N.t('merge.set.goneTorrent', { title: x.title }), { blame: false });
-        else if (now - (x.addedAt || j.grabbedAt) > 15 * 60e3) await this.dropPart(j, x, I18N.t('merge.set.notInQbit', { title: x.title }), { code: 'torrent' });
+    let size = 0, left = 0, done = 0, seeds = Infinity, speed = 0, nzbSpeed = 0, paused = 0;
+    const running = j.parts.filter((x) => !x.state);
+    const mixed = new Set(running.map(D.protocolOf)).size > 1;
+    const down = new Map(); // protokol → chyba klienta, který teď neodpovídá
+    for (const x of running) {
+      const client = this.donors(x);
+      let r;
+      try {
+        if (down.has(client)) throw down.get(client);
+        r = await client.track(x, {
+          tag: x.tag, since: x.addedAt || j.grabbedAt, inSet: true,
+          select: (files) => this.wantedFiles(j, files, x), knownBad: (y) => badDonorOf(this.ctx.store, null, y),
+        });
+      } catch (e) {
+        // Sada z torrentů i Usenetu: výpadek jednoho klienta nesmí zastavit druhého. Donor za výpadek nemůže.
+        if (!mixed || !isTransient(e)) throw e;
+        down.set(client, e);
+        if (x.lastProgressAt) x.lastProgressAt = now;
         continue;
       }
-      x.hash = t.hash;
-      x.savePath = t.save_path;
-      x.lastProgressAt ||= now; // no-progress clocks run independently for each torrent (including waiting for metadata)
-      if (!x.shareUnlimited) {
-        await this.qbit.unlimitShare(t.hash).catch(() => {});
-        x.shareUnlimited = true;
-      }
-      if (!x.hashChecked) {
-        x.hashChecked = true;
-        const bad = badDonorOf(this.ctx.store, null, { guid: x.guid, infoHash: t.hash });
-        if (bad) {
-          await this.dropPart(j, x, I18N.t('merge.set.sameBad', { title: x.title, bad: bad.title, reason: bad.reason }), { into: bad });
-          continue;
-        }
-      }
-      if (!x.filesSelected) {
-        const files = await this.qbit.files(t.hash);
-        if (!files?.length) continue; // magnet metadata has not arrived yet
-        const wanted = this.wantedFiles(j, files, x);
-        if (!wanted.size) { await this.dropPart(j, x, I18N.t('merge.set.noVideo', { title: x.title })); continue; }
-        await this.qbit.setFilePriority(t.hash, files.filter((f) => !wanted.has(f.index)).map((f) => f.index), 0);
-        x.filesSelected = true;
-        continue; // read progress next time after qBittorrent recalculates selected files
-      }
-      if (/error|missingFiles/i.test(t.state)) {
-        await this.dropPart(j, x, I18N.t('merge.set.qbitError', { title: x.title, state: t.state }), { code: 'torrent' });
+      if (x.hash || x.nzbId) x.lastProgressAt ||= now; // hodiny pro „bez pokroku“ běží každému zvlášť (i čekání na metadata)
+      if (!r) continue;
+      if (r.fail) {
+        if (r.fail.keep) x.keepDownload = true;
+        await this.dropPart(j, x, r.fail.reason, { blame: Boolean(r.fail.blame), into: r.fail.into, code: r.fail.code });
         continue;
       }
-      if (x === j.parts[0]) await this.stopEarlyFpsCheck(j, t);
-      x.progress = Number(t.progress) || 0;
-      size += Number(t.size) || 0;
-      left += Number(t.amount_left) || 0;
-      speed += Number(t.dlspeed) || 0;
-      seeds = Math.min(seeds, Number(t.num_seeds) || 0);
-      x.complete = Number(t.amount_left) === 0 || x.progress >= 1;
+      x.progress = r.progress;
+      size += r.size;
+      left += r.left;
+      if (D.isUsenet(x)) nzbSpeed = Math.max(nzbSpeed, r.speed); // NZBGet hlásí jen celkovou rychlost
+      else speed += r.speed;
+      if (r.seeds != null) seeds = Math.min(seeds, r.seeds);
+      x.complete = r.complete;
       if (x.complete) done++;
-      // Time queued in qBittorrent (concurrent-download limit) is not "no progress"; start the clock when downloading begins.
-      const partLeft = Number(t.amount_left) || 0;
-      if (/^queued/i.test(t.state) || x.lastLeft == null || partLeft < x.lastLeft - 5e6) {
-        x.lastProgressAt = now;
-        x.lastLeft = partLeft;
-      }
+      else if (r.paused) paused++; // člověk ho v klientu zastavil: úloha čeká a říká to
+      // Čekání ve frontě klienta (limit souběžných stahování) není „bez pokroku“ – hodiny běží, až se rozjede
+      this.noteProgress(x, r, now);
     }
+    if (down.size && !j.parts.some((x) => !x.state && !down.has(this.donors(x)))) throw [...down.values()][0];
+    speed += nzbSpeed;
     const live = j.parts.filter((x) => !x.state);
     const dropped = j.parts.filter((x) => x.state === 'failed' && !x.attempted).length;
     if (!live.length) {
       // Nothing is downloading anymore: finish what succeeded in earlier batches, otherwise fail the entire job.
       if (j.parts.some((x) => x.attempted)) return this.endBatch(j, [], []);
       const last = j.parts.filter((x) => x.reason).at(-1);
-      return this.fail(j, I18N.t('merge.set.noneDownloaded', { last: last ? I18N.t('merge.set.noneDownloadedLast', { reason: last.reason }) : '' }),
+      return this.fail(j, I18N.t(D.setKey('merge.set.noneDownloaded', j.parts), { last: last ? I18N.t('merge.set.noneDownloadedLast', { reason: last.reason }) : '' }),
         { retry: true, remember: false });
     }
     j.size = size;
     j.progress = size ? (size - left) / size : 0;
     j.timeleft = speed > 0 ? new Date(left / speed * 1000).toISOString().slice(11, 19) : null;
-    j.message = I18N.t('merge.set.progress', {
-      done, total: live.length, seeders: seeds === Infinity ? 0 : seeds, speed: (speed / 1024 ** 2).toFixed(1),
-      dropped: dropped ? I18N.t('merge.set.progressDropped', { count: dropped }) : '',
+    const noSeeds = live.every(D.isUsenet);
+    j.message = I18N.t(D.setKey('merge.set.progress', live), {
+      done, total: live.length, alive: this.setAlive(noSeeds ? null : seeds === Infinity ? 0 : seeds), speed: (speed / 1024 ** 2).toFixed(1),
+      dropped: (dropped ? I18N.t('merge.set.progressDropped', { count: dropped }) : '') + (paused ? I18N.t('merge.set.progressPaused', { count: paused }) : ''),
     });
     if (j.lastLeft == null || left < j.lastLeft - 5e6) {
       j.lastProgressAt = now;
@@ -956,8 +1026,8 @@ class Merger {
       // Merge and import completed downloads immediately (batch), without waiting for other torrents.
       j.state = 'ready';
       this.log(j, 'info', done === live.length
-        ? I18N.t('merge.set.downloaded', { dropped: dropped ? I18N.t('merge.set.downloadedDropped', { dropped, total: j.parts.length }) : '' })
-        : I18N.t('merge.set.batchReady', { done, total: live.length }));
+        ? I18N.t('merge.set.downloaded', { dropped: dropped ? I18N.t(D.setKey('merge.set.downloadedDropped', j.parts), { dropped, total: j.parts.length }) : '' })
+        : I18N.t(D.setKey('merge.set.batchReady', live), { done, total: live.length }));
       return;
     }
     // No progress: a torrent unchanged for stallHours (outside qBittorrent's queue) is dead; skip it
@@ -965,11 +1035,11 @@ class Merger {
     const stuck = live.filter((x) => !x.complete && x.lastProgressAt && now - x.lastProgressAt > st.stallHours * 3600e3);
     if (stuck.length) {
       for (const x of stuck) {
-        await this.dropPart(j, x, I18N.t('merge.set.stalled', { hours: st.stallHours, title: x.title }), { code: 'torrent' });
+        await this.dropPart(j, x, this.donors(x).stalled(x, st.stallHours, true), { code: 'torrent' });
       }
       if (j.parts.some((x) => !x.state)) return; // other torrents are downloading or fallback sources have taken over
       if (j.parts.some((x) => x.attempted)) return this.endBatch(j, [], []);
-      return this.fail(j, I18N.t('merge.set.stalledNone', { hours: st.stallHours }), { retry: true, remember: false });
+      return this.fail(j, I18N.t(D.setKey('merge.set.stalledNone', j.parts), { hours: st.stallHours }), { retry: true, remember: false });
     }
   }
 
@@ -979,10 +1049,13 @@ class Merger {
     const { store } = this.ctx;
     x.state = 'failed';
     x.reason = reason;
+    // Usenet, a donor za to nemůže (není vidět složka, plný disk, smazáno ručně): celou sadu znovu sám nestahovat
+    if (!blame && !into && D.isUsenet(x)) x.noRetry = true;
     let stays = false;
     try {
       stays = await this.dispose(j, { ...x, hash: null });
     } catch (e) {
+      stays = !D.isUsenet(x); // torrent možná zůstal → soubory mu nechat (uklidí se s úlohou)
       store.log('warn', I18N.t('merge.deletePartFailed', { label: j.label, title: x.title, error: e.message }));
     }
     if (x.dir && !stays) fs.rmSync(x.dir, { recursive: true, force: true });
@@ -992,7 +1065,7 @@ class Merger {
     this.log(j, 'warn', reason);
     if (await this.swapPart(j, x, reason)) return;
     const rest = j.parts.filter((p) => !p.state).length;
-    this.log(j, 'warn', I18N.t('merge.set.dropped', { eps: epLabel(x.episodes), rest: rest ? I18N.t('merge.set.droppedRest', { count: rest }) : '' }));
+    this.log(j, 'warn', I18N.t('merge.set.dropped', { eps: epLabel(x.episodes), rest: rest ? I18N.t(D.setKey('merge.set.droppedRest', j.parts), { count: rest }) : '' }));
     store.save();
   }
 
@@ -1005,65 +1078,41 @@ class Merger {
     if (j.parts) return this.checkSetDownload(j);
     const st = this.st;
     const now = Date.now();
-    const t = await this.qbit.byTag(`ujob-${j.id}`);
-    if (!t) {
-      // Torrent was present and then disappeared: someone else removed it (seeding limit, manually); not the donor's fault.
-      if (j.hash) return this.fail(j, I18N.t('merge.goneTorrent'));
-      if (now - j.grabbedAt > 15 * 60e3) return this.fail(j, I18N.t('merge.neverAppeared'), { retry: true, memo: { code: 'torrent' } });
-      return;
+    const client = this.donors(j);
+    const r = await client.track(j, {
+      tag: `ujob-${j.id}`, since: j.grabbedAt, inSet: false,
+      select: (files) => this.wantedFiles(j, files), knownBad: (y) => badDonorOf(this.ctx.store, null, y),
+    });
+    if (!r) return;
+    if (r.fail) {
+      const { reason, blame = false, code = null, into = null, keep = false } = r.fail;
+      if (keep) j.keepDownload = true;
+      if (into) rememberBadDonor(this.ctx.store, j, into.reason, { into });
+      return this.fail(j, reason, { retry: Boolean(blame || into), remember: blame && !into, memo: code ? { code } : null });
     }
-    j.hash = t.hash;
-    j.savePath = t.save_path;
-    if (!j.shareUnlimited) {
-      await this.qbit.unlimitShare(t.hash).catch(() => {});
-      j.shareUnlimited = true;
-    }
-    if (!j.hashChecked) {
-      // For some indexers (1337x), the hash is known only from qBittorrent: same torrent under another title/GUID.
-      j.hashChecked = true;
-      const bad = badDonorOf(this.ctx.store, null, { guid: j.guid, infoHash: t.hash });
-      if (bad) {
-        rememberBadDonor(this.ctx.store, j, bad.reason, { into: bad });
-        return this.fail(j, I18N.t('merge.sameBad', { bad: bad.title, reason: bad.reason }), { retry: true, remember: false });
-      }
-    }
-    if (!j.filesSelected) {
-      const files = await this.qbit.files(t.hash);
-      if (files?.length) {
-        const wanted = this.wantedFiles(j, files);
-        if (!wanted.size) return this.fail(j, I18N.t('merge.noVideo'), { retry: true });
-        await this.qbit.setFilePriority(t.hash, files.filter((f) => !wanted.has(f.index)).map((f) => f.index), 0);
-        j.filesSelected = true;
-        return; // read progress next time after qBittorrent recalculates selected files
-      }
-    }
-    const left = Number(t.amount_left) || 0;
-    j.size = t.size;
-    j.progress = Number(t.progress) || 0;
-    j.timeleft = t.eta > 0 && t.eta < 8640000 ? new Date(t.eta * 1000).toISOString().slice(11, 19) : null;
-    j.message = I18N.t('merge.progress', { seeds: t.num_seeds, speed: (t.dlspeed / 1024 ** 2).toFixed(1) });
-    if (/^queued/i.test(t.state) || j.lastLeft == null || left < j.lastLeft - 5e6) { // qBittorrent queue time is not "no progress"
-      j.lastProgressAt = now;
-      j.lastLeft = left;
-    }
-    if (/error|missingFiles/i.test(t.state)) return this.fail(j, I18N.t('merge.qbitError', { state: t.state }), { retry: true, memo: { code: 'torrent' } });
-    await this.stopEarlyFpsCheck(j, t);
-    if (j.filesSelected && (left === 0 || j.progress >= 1)) {
+    j.size = r.size;
+    j.progress = r.progress;
+    j.timeleft = r.eta ? new Date(r.eta * 1000).toISOString().slice(11, 19) : null;
+    j.message = r.text;
+    this.noteProgress(j, r, now);
+    if (r.complete) {
       j.state = 'ready';
       this.log(j, 'info', I18N.t('merge.donorDone'));
       return;
     }
     if (now - j.lastProgressAt > st.stallHours * 3600e3) {
-      return this.fail(j, I18N.t('download.noProgress', { hours: st.stallHours }), { retry: true, memo: { code: 'torrent' } });
+      return this.fail(j, client.stalled(j, st.stallHours, false), { retry: true, memo: { code: 'torrent' } });
     }
   }
 
-  // Job dates from when fps was checked at the start of the donor (sequential download): disable sequential download;
-  // different fps no longer excludes a donor because its audio is resampled (findSync).
-  async stopEarlyFpsCheck(j, t) {
-    if (j.fpsCheck?.state !== 'pending') return;
-    await this.qbit.prioritizeStart(t, false).catch(() => {});
-    delete j.fpsCheck;
+  // Pokrok donoru (x = úloha nebo díl sady): ubylo stahovat, NZBGet se posunul v opravě či rozbalování, nebo se čeká ve frontě
+  // (přibylo = magnet dostal metadata: bez nich „zbývá“ 0 a od té nuly by se pokrok už nikdy nepoznal)
+  noteProgress(x, r, now) {
+    if (r.waiting || x.lastLeft == null || r.left < x.lastLeft - 5e6 || r.left > x.lastLeft || (r.step && r.step !== x.lastStep)) {
+      x.lastProgressAt = now;
+      x.lastLeft = r.left;
+    }
+    if (r.step) x.lastStep = r.step;
   }
 
   // Process episode sets in batches: as soon as a torrent finishes, merge and import its episodes,
@@ -1076,7 +1125,8 @@ class Merger {
     const prior = j.doneResults || [];
     let targets = await this.targets(j);
     if (batch) {
-      const earlier = new Set(j.parts.filter((x) => x.attempted).flatMap((x) => x.episodes || []));
+      // (se stavem: dávka, kterou přerušil restart nebo výpadek, se zpracuje znovu – není „dřívější“)
+      const earlier = new Set(j.parts.filter((x) => x.attempted && x.state).flatMap((x) => x.episodes || []));
       for (const x of batch) x.attempted = true;
       const last = !j.parts.some((x) => !x.state && !x.attempted); // nothing will still be downloading after this batch
       const eps = new Set(batch.flatMap((x) => x.episodes || []));
@@ -1093,16 +1143,16 @@ class Merger {
       return;
     }
     const donors = [];
-    for (const x of batch || [null]) {
-      const files = await this.qbit.files(x ? x.hash : j.hash);
-      for (const f of files.filter((f) => f.priority > 0 && isDonorVideo(f))) {
-        donors.push(x
-          ? { path: path.join(x.savePath, f.name), size: f.size, ep: Merger.partEpisode(x, f.name, j.season), part: x }
-          : { path: path.join(j.savePath, f.name), size: f.size, ep: parseEpisode(f.name) });
+    for (const x of batch || [j]) {
+      try {
+        donors.push(...await this.donorFiles(j, x, batch ? x : null));
+      } catch (e) {
+        if (e.keepDownload) x.keepDownload = true; // složka NZBGetu zmizela z dohledu – stažené soubory nechat být
+        throw e;
       }
     }
     if (!donors.length && batch) {
-      for (const x of batch) await this.dropPart(j, x, I18N.t('merge.set.noVideo', { title: x.title }));
+      for (const x of batch) await this.dropPart(j, x, I18N.t(D.isUsenet(x) ? 'merge.nzb.noVideo' : 'merge.set.noVideo', { title: x.title }));
       return this.endBatch(j, batch, []);
     }
     if (!donors.length) return this.fail(j, I18N.t('merge.donorNoVideo'), { retry: true });
@@ -1122,15 +1172,18 @@ class Merger {
       const name = path.basename(t.path);
       if (!donor) {
         const dropped = j.parts?.find((x) => x.state === 'failed' && x.episodes?.some((e) => t.episodeNumbers.includes(e)));
+        // Díl dávky, který tu epizodu měl přinést a nemá ji: může za to on (zablokovat ho, zkusit jeho záložní zdroj)
+        const own = batch?.find((x) => x.episodes?.some((e) => t.episodeNumbers.includes(e)));
         results.push(dropped
           ? { ok: false, target: name, reason: I18N.t('merge.droppedResult', { reason: dropped.reason }), donor: true, dropped: true, code: 'torrent' }
-          : { ok: false, target: name, reason: I18N.t('merge.episodeMissing'), donor: true, code: 'episode' });
+          : { ok: false, ...(own ? { part: j.parts.indexOf(own) } : {}), target: name, reason: I18N.t('merge.episodeMissing'), donor: true, code: 'episode' });
         continue;
       }
       const part = donor.part ? j.parts.indexOf(donor.part) : undefined;
       try {
         results.push({ ok: true, part, ...(await this.mergeOne(j, t, donor.path, donor.part)) });
       } catch (e) {
+        if (isTransient(e)) throw e; // výpadek Radarru/Sonarru není chyba donoru – tick() to zkusí znovu
         results.push({ ok: false, part, target: name, reason: e.message, donor: Boolean(e.donor), mismatch: Boolean(e.mismatch), code: e.code || null, lengthMin: e.lengthMin ?? null });
       }
       j.results = mergeResults(prior, results);
@@ -1160,11 +1213,13 @@ class Merger {
 
     // Back up originals (hardlink uses no extra space, otherwise copy). Do not import without a backup.
     j.backupDir = path.join(jobStaging, 'backup', j.id);
+    j.beside = [];
     for (const r of ok) {
       try {
-        if (backupOriginal(r.path, j.backupDir) === 'kopie') r.backup = 'kopie';
+        if (await backupOriginal(r.path, j.backupDir) === 'kopie') r.backup = 'kopie';
+        j.beside.push(Sidecars.keep(r.path, j.backupDir, r));
       } catch (e) {
-        j.backupUntil = Date.now() + 86400e3;
+        j.backupUntil ||= Date.now() + 86400e3; // u sady tam už můžou být originály z dřívější dávky s delší lhůtou
         return this.fail(j, I18N.t('common.backupAbort', { error: e.message }));
       }
     }
@@ -1206,14 +1261,26 @@ class Merger {
     this.log(j, 'info', I18N.t('merge.merged', {
       done: ok.length, total: targets.length,
       failed: failed.length ? I18N.t('merge.mergedFailed', { list: failed.map((r) => `${r.target} – ${r.reason}`).join('; ') }) : '',
-      waiting: waiting ? I18N.t('merge.mergedWaiting', { count: waiting }) : '',
+      waiting: waiting ? I18N.t(D.setKey('merge.mergedWaiting', j.parts), { count: waiting }) : '',
     }));
   }
 
-  // Batch result for each torrent: no episodes succeeded → failed, otherwise processed.
+  // Videa staženého donoru: [{ path, size, ep, part }]. Soubory z Usenetu mívají zašifrované názvy: u filmu platí
+  // největší video, u dílu sady to, co má v názvu jeho epizodu, jinak největší.
+  async donorFiles(j, x, part) {
+    const files = (await this.donors(x).files(x)).filter(isDonorVideo);
+    if (!D.isUsenet(x)) return files.map((f) => ({ path: f.path, size: f.size, ep: part ? Merger.partEpisode(part, f.name, j.season) : parseEpisode(f.name), ...(part ? { part } : {}) }));
+    const named = files.map((f) => ({ path: f.path, size: f.size, ep: parseEpisode(f.name) || parseEpisode(path.dirname(f.name)), ...(part ? { part } : {}) }));
+    if (!part || !named.length) return named;
+    const own = named.filter((f) => f.ep && (f.ep.s == null || f.ep.s === j.season) && part.episodes.includes(f.ep.e));
+    if (own.length) return own;
+    return [{ ...named.reduce((a, b) => (b.size > a.size ? b : a)), ep: { s: j.season, e: part.episodes[0] } }];
+  }
+
+  // Výsledek dávky sady na jednotlivých torrentech: neprošla žádná jeho epizoda → failed, jinak processed
   markBatch(j, batch, results) {
     for (const x of batch) {
-      if (x.state) continue; // skipped (dropPart)
+      if (x.state || !x.attempted) continue; // vynechaný (dropPart), nebo už jeho záložní zdroj, který se teprve stahuje
       const mine = results.filter((r) => r.part === j.parts.indexOf(x));
       if (mine.length && mine.every((r) => !r.ok)) {
         x.state = 'failed';
@@ -1237,6 +1304,9 @@ class Merger {
     const all = j.doneResults;
     if (all.some((r) => r.ok)) return this.finishBatches(j);
     if (!all.length) {
+      // Žádný díl neprošel (bez videa, bez záložního zdroje): to není „stopu už má“
+      const lost = j.parts.filter((x) => x.state === 'failed').at(-1);
+      if (lost && !j.parts.some((x) => x.state === 'processed')) return this.fail(j, lost.reason, { remember: false });
       await this.cleanup(j, { deleteTorrent: st.mergeDeleteDonor });
       j.active = false;
       j.state = 'done';
@@ -1264,7 +1334,7 @@ class Merger {
     j.state = 'downloading';
     j.lastProgressAt = Date.now();
     j.lastLeft = null;
-    j.message = I18N.t('merge.set.stillDownloading', { count: j.parts.filter((x) => !x.state).length });
+    j.message = I18N.t(D.setKey('merge.set.stillDownloading', j.parts), { count: j.parts.filter((x) => !x.state).length });
   }
 
   // Once all batches finish, complete via checkImport (refresh the item, clean up, notify, and search remaining episodes).
@@ -1281,6 +1351,7 @@ class Merger {
       try {
         stays = await this.dispose(j, { ...x, hash: null });
       } catch (e) {
+        stays = !D.isUsenet(x); // torrent možná zůstal → soubory mu nechat
         this.ctx.store.log('warn', I18N.t('merge.deletePartFailed', { label: j.label, title: x.title, error: e.message }));
       }
       if (x.dir && !stays) fs.rmSync(x.dir, { recursive: true, force: true });
@@ -1426,7 +1497,24 @@ class Merger {
     throw donorError(I18N.t('merge.syncFailed', { reason: tried.join('; ') }), { mismatch: true, code: 'sync' });
   }
 
-  // mkvmerge and result verification (mergeOne)
+  // A dub that goes on after the picture (other credits, the next programme) would make the whole file longer: players
+  // show the wrong length and a black end. Cut the track there first; the rest of the arguments stay the same.
+  async trimDonor(args, { tp, sync, donorPath, dTid, track, work }) {
+    const donor = await A.probe(donorPath);
+    const length = donor.audio.find((a) => a.index === track.index)?.duration || donor.duration;
+    const end = tp.duration - sync.offsetMs / 1000;
+    if (!(tp.duration > 0) || !(length > end + TRIM_FROM_S)) return args;
+    const t = new Date(Math.round(end * 1000)).toISOString().slice(11, 23);
+    await A.run('mkvmerge', ['-o', work, '--no-video', '--no-subtitles', '--no-chapters', '--no-attachments', '--no-buttons', '--no-global-tags',
+      '--audio-tracks', String(dTid), '--split', `parts:00:00:00-${t}`, donorPath], { timeoutMs: 60 * 60e3, okCodes: [0, 1] });
+    const own = args.slice(args.indexOf('--no-video'), -1);
+    return [...args.slice(0, args.indexOf('--no-video')), ...own.map((x, i) => {
+      if (own[i - 1] === '--audio-tracks') return '0';
+      return ['--sync', '--language', '--track-name', '--default-track-flag'].includes(own[i - 1]) ? x.replace(/^\d+:/, '0:') : x;
+    }), work];
+  }
+
+  // mkvmerge a kontrola výsledku (mergeOne)
   async mkvMerge(j, { t, tp, tagged, donorPath, track, ref, relabel, sync, out, name, need, via, direct, notes, donorTitle = '' }) {
     const st = this.st;
     const T = (p, a) => ({ file: p.file, duration: p.duration, startTime: p.startTime, stream: a.index });
@@ -1456,7 +1544,16 @@ class Merger {
       '--track-name', `${dTid}:${keptName || trackName(need)}${st.mergeCredit ? ' (By: Updaterr)' : ''}`,
       '--default-track-flag', `${dTid}:${makeDefault ? 1 : 0}`,
       donorPath);
-    await A.run('mkvmerge', args, { timeoutMs: 60 * 60e3, okCodes: [0, 1] });
+    // A track that could not be cut is merged whole: a longer file does less harm than no dub
+    const trimmed = await this.trimDonor(args, { tp, sync, donorPath, dTid, track, work: `${out}.dub.mka` }).catch((e) => {
+      this.log(j, 'warn', I18N.t('merge.trimFailed', { error: e.message }));
+      return args;
+    });
+    try {
+      await A.run('mkvmerge', trimmed, { timeoutMs: 60 * 60e3, okCodes: [0, 1] });
+    } finally {
+      fs.rmSync(`${out}.dub.mka`, { force: true });
+    }
 
     // Verify the result: video, duration, both languages, and synchronization again directly in the output file.
     const op = await A.probe(out);
@@ -1476,7 +1573,7 @@ class Merger {
     const langs = await this.client(j.app).languageObjs(op.audio.map((a) => a.lang).filter((l) => LANGS.get(l)));
     return {
       target: name, out, outSize: op.size, offsetMs: sync.offsetMs, via, direct, matched: sync.matched, verifyMs: verify.offsetMs, langNote: notes.join(' · ') || null,
-      fileId: t.fileId, episodeIds: t.episodeIds, quality: t.quality, releaseGroup: t.releaseGroup, path: t.path, languages: langs,
+      fileId: t.fileId, episodeIds: t.episodeIds, quality: t.quality, releaseGroup: t.releaseGroup, sceneName: t.sceneName, path: t.path, languages: langs,
       added: { lang: need, codec: oNew.codec, channels: oNew.channels },
     };
   }
@@ -1486,8 +1583,9 @@ class Merger {
     const now = Date.now();
     const item0 = store.s.items[j.itemKey];
     const cur = item0 ? await refreshItem(this.ctx, item0) : null;
-    const replaced = cur && j.importedFileIds.every((id) => !cur.fileIds.includes(id));
+    const replaced = cur && j.importedFileIds.every((id) => !cur.fileIds.includes(id)) && !await this.stillMoving(j, now);
     if (replaced && (cur.mediaInfoKnown || now - j.importAt > 15 * 60e3)) {
+      if (!await Sidecars.putBack(this.ctx, j, this.client(j.app), now)) return;
       const { mediaInfoKnown, ...current } = cur;
       const item = store.s.items[j.itemKey] || item0;
       item.current = current;
@@ -1498,7 +1596,7 @@ class Merger {
         if (this.st.mergeDeleteDonor) await this.releaseParts(j, batchEps);
         for (const x of batchEps) x.released = true;
         fs.rmSync(path.join(j.dir, 'out'), { recursive: true, force: true });
-        this.log(j, 'info', I18N.t('merge.set.batchImported', { count: j.importedFileIds.length, eps: epLabel(batchEps.flatMap((x) => x.episodes || [])) }));
+        this.log(j, 'info', I18N.t(D.setKey('merge.set.batchImported', j.parts), { count: j.importedFileIds.length, eps: epLabel(batchEps.flatMap((x) => x.episodes || [])) }));
         return this.resumeDownload(j);
       }
       j.result = { tier: cur.tier, audio: cur.audio, quality: cur.quality };
@@ -1537,20 +1635,40 @@ class Merger {
     }
   }
 
-  // Set merged only partially (some torrents failed to download): immediately search for donors for episodes that still
-  // lack the language. With retryOnStall, immediately download a new donor (counting as another attempt); otherwise leave it in Proposals.
+  // Sonarr napřed zahodí záznam starého souboru, pak nový soubor přesune (z jiného disku kopíruje i minuty) a teprve
+  // potom ho zapíše. Mezitím staré id v seznamu není, ale import neskončil: epizoda je bez souboru. Radarr takhle
+  // vypadat nemůže (film bez souboru = čeká se dál). Vrací true, dokud se má čekat.
+  async stillMoving(j, now) {
+    if (j.app !== 'sonarr' || !j.importedFileIds.length) return false;
+    const eps = await this.ctx.sonarr.get('/episode', { seriesId: j.arrId });
+    const fresh = (e) => e.episodeFileId && !j.importedFileIds.includes(e.episodeFileId);
+    const open = (j.results || []).filter((r) => r.ok && !r.skipped && j.importedFileIds.includes(r.fileId)
+      && eps.some((e) => r.episodeIds?.includes(e.id) && !fresh(e)));
+    // Sloučený soubor pořád leží v out/ → Sonarr ho ještě čte. Je-li pryč a epizoda soubor nemá ani za dvě minuty,
+    // smazal ho mezitím člověk – kvůli tomu úloha nemá čekat, až se zablokuje.
+    if (open.some((r) => r.out && fs.existsSync(r.out))) delete j.movedAt;
+    else if (open.length) j.movedAt ??= now;
+    if (!open.length || now - j.movedAt >= 2 * 60e3) {
+      delete j.movedAt;
+      return false;
+    }
+    return true;
+  }
+
+  // Sada se sloučila jen zčásti (část torrentů se nestáhla): hned hledat donory pro epizody, které jazyk pořád
+  // nemají. S retryOnStall se nový donor rovnou stáhne (počítá se jako další pokus), jinak zůstane v Návrzích.
   async followUpMissing(j) {
     const item = this.ctx.store.s.items[j.itemKey];
     if (!item) return;
     const eps = epLabel(j.parts.filter((x) => x.state === 'failed').flatMap((x) => x.episodes || []));
-    const tryDonor = this.st.retryOnStall && (j.attempt || 1) < this.st.maxRetries;
+    const tryDonor = this.st.retryOnStall && (j.attempt || 1) < this.st.maxRetries && !j.parts.some((x) => x.noRetry);
     try {
       const { searchItem } = require('./search');
       const res = await searchItem(this.ctx, item, { reason: I18N.t('merge.reason.missingEpisodes'), silent: tryDonor });
       const cands = res.proposal?.candidates || [];
-      const idx = tryDonor ? cands.findIndex((c) => c.kind === 'merge' && c.mergeLang === j.need && !c.otherCut) : -1;
+      const idx = tryDonor ? cands.findIndex((c) => c.kind === 'merge' && c.mergeLang === j.need && !c.otherCut && (!c.set || (j.auto && require('./watch').autoAllowed(this.ctx.store, item, c)) || (!j.auto && j.candidate?.set))) : -1;
       if (idx >= 0) {
-        j.followUpId = (await this.start(res.proposal.id, idx, { retryOf: j })).id;
+        j.followUpId = (await this.start(res.proposal.id, idx, { retryOf: j, auto: Boolean(j.auto) })).id;
         this.log(j, 'info', I18N.t('merge.followUp.grabbing', { eps }));
         return;
       }
@@ -1563,7 +1681,9 @@ class Merger {
   // deleteTorrent: false = leave donor in qBittorrent (restore seeding limits). Even with true, it may remain:
   // "never delete torrents" or unmet indexer seeding requirements (seeding.js); do not delete its files then.
   async cleanup(j, { deleteTorrent }) {
-    const parts = j.parts || [{ hash: j.hash, tag: `ujob-${j.id}` }];
+    const parts = j.parts || [{ hash: j.hash, tag: `ujob-${j.id}`,
+      ...(D.isUsenet(j) ? { protocol: 'usenet', nzbId: j.nzbId, destDir: j.destDir, savePath: j.savePath, keepDownload: j.keepDownload } : {}) }];
+    const torrents = parts.some((x) => !D.isUsenet(x));
     let stays = false;
     for (const x of parts) {
       // Do not revisit a set part already gone (processed and deleted, or skipped).
@@ -1571,11 +1691,24 @@ class Merger {
       try {
         if (await this.dispose(j, x, { remove: deleteTorrent })) stays = true;
       } catch (e) {
+        if (!D.isUsenet(x)) stays = true; // torrent možná zůstal → pracovní složku s jeho soubory nechat
+        if (deleteTorrent && !D.isUsenet(x)) this.deleteLater(j, x);
         if (deleteTorrent) this.ctx.store.log('warn', I18N.t('merge.deleteDonorFailed', { label: j.label, error: e.message }));
       }
     }
-    if (deleteTorrent) {
-      // qBittorrent does not remove a tag when deleting its torrent; without this, ujob-* tags would accumulate in its list.
+    // Torrenty, které nahradil záložní zdroj (swapPart): zůstávají-li pořád, zůstává i pracovní složka
+    for (const x of parts.flatMap((y) => y.oldTorrents || [])) {
+      try {
+        if (await this.dispose(j, { ...x, hash: null })) stays = true;
+      } catch (e) {
+        stays = true;
+        this.deleteLater(j, { ...x, hash: null });
+        this.ctx.store.log('warn', I18N.t('merge.deletePartFailed', { label: j.label, title: x.title, error: e.message }));
+      }
+    }
+    // (záložní zdroj z Usenetu mohl nahradit torrent – jeho starý štítek taky pryč)
+    if (deleteTorrent && (torrents || (this.qbit?.enabled && parts.some((x) => x.oldTags?.length)))) {
+      // qBittorrent tag po smazání torrentu sám nemaže – bez tohohle by se ujob-* tagy hromadily v jeho seznamu
       try {
         await this.qbit.deleteTags([...new Set([`ujob-${j.id}`, ...parts.flatMap((x) => [x.tag, ...(x.oldTags || [])])])].join(','));
       } catch (e) {
@@ -1583,7 +1716,49 @@ class Merger {
       }
     }
     fs.rmSync(path.join(j.dir, 'out'), { recursive: true, force: true });
-    if (deleteTorrent && !stays) fs.rmSync(j.dir, { recursive: true, force: true });
+    // Donory z Usenetu v pracovní složce úlohy nejsou – tu jde smazat, i když se donor nechává
+    if (!stays && (deleteTorrent || !torrents)) fs.rmSync(j.dir, { recursive: true, force: true });
+    // Prázdné složky dílů z Usenetu by držely složku úlohy i po doseedování torrentů
+    else for (const x of parts) if (D.isUsenet(x) && x.dir) try { fs.rmdirSync(x.dir); } catch { /* není prázdná nebo už není */ }
+  }
+
+  // Donor, který se na konci úlohy nepodařilo z qBittorrentu smazat (neodpovídal): zapamatovat a zkoušet dál, jako
+  // usenet.js u NZBGetu. Jinak by po návratu qBittorrentu seedoval bez limitu a se soubory zůstal ve stagingu navždy.
+  deleteLater(j, x) {
+    const tag = x.tag || `ujob-${j.id}`;
+    (this.ctx.store.s.torrentRemovals ??= {})[tag] = {
+      tag, tags: [...new Set([`ujob-${j.id}`, tag])].join(','), hash: x.hash || null, app: j.app, indexerId: x.indexerId ?? j.candidate?.indexerId ?? null,
+      pack: j.app === 'sonarr' && !j.parts, dir: x.dir || j.dir, root: j.dir, label: j.label, title: x.title || j.title, since: Date.now(),
+    };
+  }
+
+  // Jednou za kolo. O tom, jestli torrent opravdu zmizí, rozhoduje seeding.js (nikdy nemazat, doseedování) – soubory
+  // se mažou, jen když zmizel.
+  async retryRemovals() {
+    const { store } = this.ctx;
+    const list = store.s.torrentRemovals || {};
+    if (!Object.keys(list).length || !this.qbit?.enabled) return;
+    for (const [tag, r] of Object.entries(list)) {
+      let res;
+      try {
+        res = await this.seeding.release({ ...r, remove: true });
+      } catch {
+        if (Date.now() - r.since < REMOVAL_GIVE_UP_MS) break; // qBittorrent pořád neodpovídá – ostatní by dopadly stejně
+        store.log('warn', I18N.t('merge.deleteGaveUp', { label: r.label, title: r.title }));
+        delete list[tag];
+        continue;
+      }
+      delete list[tag];
+      if (res !== 'deleted' && res !== 'gone') continue;
+      await this.qbit.deleteTags(r.tags).catch(() => {});
+      store.log('info', I18N.t('merge.deletedLater', { label: r.label, title: r.title }));
+      const inside = (d) => d === r.root || d.startsWith(r.root + path.sep);
+      if (!r.dir || !r.root || !inside(r.dir)) continue;
+      fs.rmSync(r.dir, { recursive: true, force: true });
+      // (prázdné složky nad ní až po složku úlohy, ne výš)
+      for (let d = path.dirname(r.dir); inside(d); d = path.dirname(d)) try { fs.rmdirSync(d); } catch { break; }
+    }
+    store.save();
   }
 
   // Remember each set torrent whose merge failed as an unsuitable donor, individually.
@@ -1622,6 +1797,7 @@ class Merger {
     }
     if (j.cancelRequested) { retry = false; mismatch = false; remember = false; delete j.cancelRequested; }
     mismatch &&= retry;
+    if (j.parts?.some((x) => x.noRetry)) retry = false; // další pokus by dopadl stejně (viz dropPart)
     await this.cleanup(j, { deleteTorrent: true });
     if (j.backupDir && !j.backupUntil) j.backupUntil = Date.now() + 86400e3;
     const culprit = part ? this.partJob(j, part) : j;
@@ -1642,9 +1818,9 @@ class Merger {
         const res = await searchItem(this.ctx, item, { reason: I18N.t(tryDonor ? 'merge.reason.replacementDonor' : 'merge.reason.otherCut'), silent: true });
         const cands = res.proposal?.candidates || [];
         // After a mismatch, do not automatically try a donor whose title also indicates a different movie version.
-        const idx = tryDonor ? cands.findIndex((c) => c.kind === 'merge' && c.mergeLang === j.need && !(mismatch && c.otherCut)) : -1;
+        const idx = tryDonor ? cands.findIndex((c) => c.kind === 'merge' && c.mergeLang === j.need && !(mismatch && c.otherCut) && (!c.set || (j.auto && require('./watch').autoAllowed(store, item, c)) || (!j.auto && j.candidate?.set))) : -1;
         if (idx >= 0) {
-          j.replacedBy = (await this.start(res.proposal.id, idx, { retryOf: j })).id;
+          j.replacedBy = (await this.start(res.proposal.id, idx, { retryOf: j, auto: Boolean(j.auto) })).id;
           return;
         }
         if (tryDonor) j.message += I18N.t('merge.noDonor');

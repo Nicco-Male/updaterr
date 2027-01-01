@@ -22,6 +22,7 @@ const { newId, stagingFor } = require('./store');
 const { posterOf } = require('./library');
 const { fetchReleases, itemLabel, itemNeeds, basicReject, makeCandidate, releaseRes, packLangs, isLocalIndexer, HARD_REJECT, rejectionsOf } = require('./search');
 const W = require('./watch');
+const D = require('./donors');
 const { t } = require('./i18n');
 
 const MARGIN_MS = 10 * 60e3;          // allow external downloads this far before discovery of a new item (search after adding)
@@ -99,17 +100,18 @@ function foreignLangs(langs, origLang) {
   return (langs || []).filter((c) => !wanted.has(c));
 }
 
-// Possible audio donors after first download, using the same rules as merge.js donorsFor.
+// Releasy, ze kterých by šel po stažení přidat zvuk (stejná pravidla jako merge.js donorsFor): { pri: [], sec: [] }.
+// Bez slučování stop (vypnuté, chybí qBittorrent i NZBGet nebo pracovní složka) nic.
 function mergeDonors(item, releases, ctx) {
   const st = ctx.store.settings;
   const out = { pri: [], sec: [] };
-  if (!st.mergeEnabled || !ctx.qbit?.enabled || !stagingFor(st, item.app)) return out;
+  if (!st.mergeEnabled || !D.anyClient(ctx) || !stagingFor(st, item.app)) return out;
   const maxGB = item.app === 'radarr' ? st.mergeMaxDonorGB : st.maxEpisodeSizeGB * Math.max(1, item.episodeCount || 10);
   for (const r of releases) {
-    if (r.protocol === 'usenet' || ctx.store.s.ignoredGuids[r.guid]) continue;
+    if (!D.canDownload(ctx, r) || ctx.store.s.ignoredGuids[r.guid]) continue;
     if (item.app === 'sonarr' && (!r.fullSeason || S.parseSeasons(r.title).length > 1 || (r.mappedSeasonNumber ?? r.seasonNumber) !== item.season)) continue;
     if (rejectionsOf(r).some((x) => HARD_REJECT.test(x)) || L.JUNK_RE.test(r.title)) continue;
-    if ((Number(r.seeders) || 0) < st.minSeeders || (r.size || 0) / 1024 ** 3 > maxGB) continue;
+    if (D.isDead(r, st) || (r.size || 0) / 1024 ** 3 > maxGB) continue;
     const lang = L.evaluateRelease(r.title, { origLang: item.origLang, arrLangs: r.languages, localIndexer: isLocalIndexer(r.indexer, st) });
     if (lang.confidence === 'guess') continue;
     for (const slot of ['pri', 'sec']) if (lang[slot]) out[slot].push(r);
@@ -127,13 +129,14 @@ function rankFirst(out, item, want = null) {
     const prev = dedup.get(k);
     if (!prev || (c.seeders || 0) > (prev.seeders || 0)) dedup.set(k, c);
   }
-  const goal = (c) => (L.wantScore(c.tier, want, item.origLang) === 3 ? 2 : c.plan ? 1 : 0);
+  const sc = (c) => L.wantScore(c.tier, want, item.origLang);
+  const goal = (c) => (sc(c) >= 3 ? 2 : c.plan ? 1 : 0);
   const conf = (c) => (!c.pri && item.origLang === L.secondary() ? CONF_RANK.sure : CONF_RANK[c.confidence]);
   const seeds = (c) => Math.floor(Math.log2((c.seeders ?? 64) + 1));
   return [...dedup.values()].sort((a, b) =>
     goal(b) - goal(a) ||
     (a.plan && b.plan ? b.res - a.res : 0) ||
-    (want ? 0 : b.tier - a.tier) ||
+    sc(b) - sc(a) ||
     conf(b) - conf(a) ||
     (b.targetSeasons?.length || 1) - (a.targetSeasons?.length || 1) ||
     b.res - a.res ||
@@ -184,7 +187,7 @@ function evaluateFirst(item, releases, ctx, { siblings } = {}) {
       const warnings = [];
       if (lang.confidence === 'guess') warnings.push(t('search.warn.releaseGuess'));
       if (lowSeeds(r)) warnings.push(t('search.warn.lowSeeds'));
-      const c = makeCandidate(r, { lang, tier: L.tierOf(lang, item.origLang), res, kind: 'first', warnings });
+      const c = makeCandidate(r, { lang, tier: L.fileTier(lang, item.origLang), res, kind: 'first', warnings });
       c.foreign = foreignLangs(lang.langs, item.origLang);
       if (c.foreign.length) c.notes.push(t('firstgrab.note.foreign', { langs: c.foreign.map((x) => L.label(x)).join(', ') }));
       // Plan a missing wanted track from a matching release.
@@ -207,7 +210,7 @@ function evaluateFirst(item, releases, ctx, { siblings } = {}) {
     let shown = null; // language of the weakest season being downloaded
     for (const s of seasons) {
       const lang = langFor(s);
-      const tier = L.tierOf(lang, item.origLang);
+      const tier = L.fileTier(lang, item.origLang);
       seasonTiers[s] = tier;
       if (!targets.includes(s)) continue;
       const score = L.wantScore(tier, W.wantOf(ctx.store, seasonItems[s]), item.origLang);
@@ -246,6 +249,7 @@ class FirstGrab {
     this.current = null;
     this.pokeTimer = null;
     this.pollErrors = {};
+    this.holding = new Set(); // klíče, pro které downloads.js zrovna hledá náhradu za selhané stažení
   }
 
   get fg() {
@@ -268,7 +272,7 @@ class FirstGrab {
 
   // Missing items held by this module (queued, searching, downloading) – the library scan does not delete them.
   tracked(key) {
-    return this.current === key || this.fg.queue.some((j) => j.key === key) || this.ctx.busyKeys().has(key);
+    return this.current === key || this.holding.has(key) || this.fg.queue.some((j) => j.key === key) || this.ctx.busyKeys().has(key);
   }
 
   summary() {

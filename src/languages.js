@@ -1,20 +1,22 @@
 // Language table: ISO 639-1 codes (= Whisper codes), ISO 639-2 (MKV/MediaInfo track tags), names used by
 // Radarr/Sonarr, and words identifying languages in release names.
 //
-//   name    – English name as in Radarr/Sonarr (languages[].name, originalLanguage.name)
-//   names   – other Radarr/Sonarr names treated as the same language
-//   codes   – audio track tags (ISO 639-2 B/T and other MediaInfo formats)
-//   tokens  – words in release names (lowercase). Deliberately exclude two-letter codes that are common
-//             words in movie names ("It", "De", "No"…), and three-letter codes that are English words (cat, ice…).
-//   dub/sub – words before/after the language indicating dubbing/subtitles ("dabing", "napisy", "felirat"…)
-//   label   – UI abbreviation, uppercase code by default (for Czech, the established "CZ")
-//   indexers – portions of local tracker names, where a "MULTI" release is likely to include this language too
-//   confusable – languages Whisper confuses with this one (in which case the track tag prevails)
+//   name    – anglický název jako v Radarru/Sonarru (pole languages[].name, originalLanguage.name)
+//   names   – další názvy z Radarru/Sonarru, které se počítají jako tentýž jazyk
+//   codes   – značky zvukových stop (ISO 639-2 B/T a další zápisy z MediaInfo)
+//   tokens  – slova v názvech releasů (malými písmeny). Schválně bez dvoupísmenných kódů, které jsou běžná
+//             slova v názvech filmů ("It", "De", "No"…), a bez trojpísmenných, které jsou anglická slova (cat, ice…).
+//   dub/sub – slova, která za/před jazykem znamenají dabing / titulky ("dabing", "napisy", "felirat"…)
+//   groups  – release groups of this language: their DUAL / MULTI means this language plus the original
+//   label   – zkratka pro UI, výchozí je kód velkými písmeny (u češtiny zažité "CZ")
+//   indexers – části názvů místních trackerů, ze kterých je release "MULTI" nejspíš i v tomhle jazyce
+//   confusable – jazyky, které si Whisper s tímhle plete (pak platí značka stopy)
 const LANGUAGES = [
   { code: 'en', name: 'English', codes: ['eng'], tokens: ['en', 'eng', 'english', 'anglicky', 'angličtina'] },
   { code: 'cs', name: 'Czech', label: 'CZ', codes: ['cze', 'ces', 'cz'],
-    tokens: ['cz', 'cze', 'ces', 'czech', 'cesky', 'česky', 'cestina', 'čeština', 'cesko', 'czk'],
-    dub: ['dab', 'dabing', 'dabingem', 'dabbing', 'zvuk'], sub: ['tit', 'titl', 'titulky', 'titulkami', 'subtitulky'],
+    tokens: ['cz', 'cze', 'ces', 'czech', 'cesky', 'česky', 'český', 'cestina', 'čeština', 'cesko', 'czk'],
+    // "CZ vložené titulky", "CZ externí titulky": the word between still speaks of subtitles
+    dub: ['dab', 'dabing', 'dabingem', 'dabbing', 'zvuk'], sub: ['tit', 'titl', 'titulky', 'titulkami', 'subtitulky', 'vlozene', 'vložené', 'externi', 'externí'],
     indexers: ['sktorrent', 'trezzor', 'cztorrent', 'czt', 'tracker.cz'], confusable: ['sk'] },
   { code: 'sk', name: 'Slovak', codes: ['slo', 'slk'], tokens: ['sk', 'slo', 'slk', 'svk', 'slovak', 'slovensky', 'slovenský', 'slovencina', 'slovenčina'],
     dub: ['dabing'], sub: ['titulky'], indexers: ['sktorrent'], confusable: ['cs'] },
@@ -42,7 +44,9 @@ const LANGUAGES = [
   { code: 'mk', name: 'Macedonian', codes: ['mac', 'mkd'], tokens: ['mkd', 'macedonian'] },
   { code: 'sq', name: 'Albanian', codes: ['alb', 'sqi'], tokens: ['albanian'] },
   { code: 'el', name: 'Greek', codes: ['gre', 'ell'], tokens: ['gre', 'ell', 'greek'] },
-  { code: 'tr', name: 'Turkish', codes: ['tur'], tokens: ['tur', 'turkish', 'turkce', 'türkçe'], dub: ['dublaj'], sub: ['altyazi', 'altyazı'] },
+  { code: 'tr', name: 'Turkish', codes: ['tur'], tokens: ['tr', 'tur', 'turkish', 'turkce', 'türkçe', 'türkce', 'turkçe'],
+    dub: ['dublaj', 'dublajli', 'dublajlı'], sub: ['altyazi', 'altyazı', 'altyazili', 'altyazılı'],
+    groups: ['turg', 'tsrg', 'turkseed', 'tork', 'hdt', 'hdturk'] },
   { code: 'sv', name: 'Swedish', codes: ['swe'], tokens: ['swe', 'swedish', 'svenska'] },
   { code: 'no', name: 'Norwegian', codes: ['nor', 'nob', 'nno'], tokens: ['norwegian', 'norsk'] },
   { code: 'da', name: 'Danish', codes: ['dan'], tokens: ['danish', 'dansk'] },

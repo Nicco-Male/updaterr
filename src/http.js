@@ -27,8 +27,12 @@ function send(res, code, data) {
   });
 }
 
-// Candidate for web UI: no download links (contain Prowlarr API key) or internal Radarr/Sonarr data.
-const publicCand = (c) => c && { ...c, downloadUrl: undefined, magnetUrl: undefined, arr: undefined, arrRejections: undefined };
+// Kandidát pro web: bez odkazů ke stažení (obsahují API klíč Prowlarru) a interních dat Radarru/Sonarru
+// Sada epizod nese odkazy i u každého dílu (parts) a u jeho záložních zdrojů (alts).
+const publicCand = (c) => c && {
+  ...c, downloadUrl: undefined, magnetUrl: undefined, arr: undefined, arrRejections: undefined,
+  ...(c.parts && { parts: c.parts.map(publicCand) }), ...(c.alts && { alts: c.alts.map(publicCand) }),
+};
 
 // CSRF protection: changes (POST/PUT/DELETE to /api/*) only from the same website. Otherwise an external page could
 // trigger downloads or backup deletion in the browser of a logged-in user (Basic auth is sent automatically).
@@ -47,4 +51,31 @@ function csrfBlocked(req, pathname) {
   return !allowed.includes(host);
 }
 
-module.exports = { send, publicCand, csrfBlocked };
+// Heslo / token: porovnání otisků ve stálém čase (z doby odpovědi nejde poznat, kolik znaků sedí)
+const digest = (s) => crypto.createHash('sha256').update(s).digest();
+const sameSecret = (given, expected) => typeof given === 'string' && Boolean(given && expected)
+  && crypto.timingSafeEqual(digest(given), digest(String(expected)));
+
+// Špatná hesla podle adresy: `max` pokusů za minutu → adresa je na minutu zablokovaná (zkoušení hesel)
+function loginGuard({ max = 10, windowMs = 60e3, now = () => Date.now() } = {}) {
+  const seen = new Map(); // adresa → { n, since, until }
+  return {
+    blocked: (addr) => (seen.get(addr)?.until || 0) > now(),
+    // Zapíše špatný pokus; true = první v tomto okně (jen ten jde do logu)
+    fail(addr) {
+      const t = now();
+      if (seen.size >= 1000) {
+        for (const [k, r] of seen) if (t - r.since > windowMs && r.until <= t) seen.delete(k);
+        if (seen.size >= 1000) seen.clear(); // tolik adres naráz: paměť má přednost před počítáním
+      }
+      let r = seen.get(addr);
+      if (!r || (t - r.since > windowMs && r.until <= t)) { r = { n: 0, since: t, until: 0 }; seen.set(addr, r); }
+      r.n++;
+      if (r.n === max) r.until = t + windowMs;
+      return r.n === 1;
+    },
+    size: () => seen.size,
+  };
+}
+
+module.exports = { send, publicCand, csrfBlocked, sameSecret, loginGuard };

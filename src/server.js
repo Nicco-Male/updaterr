@@ -4,7 +4,7 @@ const http = require('node:http');
 const fs = require('node:fs');
 const path = require('node:path');
 const { ArrClient } = require('./arr');
-const { Store, DEFAULT_SETTINGS, validateSettings, stagingFor } = require('./store');
+const { Store, DEFAULT_SETTINGS, validateSettings, stagingFor, updateCheckOff } = require('./store');
 const { syncLibrary } = require('./library');
 const { Searcher, itemNeeds, itemLabel, rejectProposal, proposalKeys, candId } = require('./search');
 const { Downloads } = require('./downloads');
@@ -15,15 +15,18 @@ const LC = require('./langcheck');
 const speech = require('./speech');
 const gpu = require('./gpu');
 const { QbitClient } = require('./qbit');
+const { NzbgetClient } = require('./nzbget');
+const { UsenetDonors } = require('./usenet');
+const { anyClient } = require('./donors');
 const { StallGuard } = require('./stalled');
 const { TorrentCleanup } = require('./cleanup');
 const { Seeding, criteriaOf } = require('./seeding');
 const { Notifier } = require('./notify');
 const { Inbox } = require('./inbox');
-const { Updates } = require('./updates');
+const { Updates, REPO } = require('./updates');
 const { connectWithWait, startupWaitMs } = require('./startup');
 const { attachJobs } = require('./jobs');
-const { send, publicCand, csrfBlocked } = require('./http');
+const { send, publicCand, csrfBlocked, sameSecret, loginGuard } = require('./http');
 const { FirstGrab } = require('./firstgrab');
 const { Jellyseerr } = require('./jellyseerr');
 const W = require('./watch');
@@ -53,7 +56,7 @@ const store = new Store(env.DATA_DIR || path.join(__dirname, '..', 'data'));
 
 // Audio and UI languages according to settings (after loading and after saving settings).
 function applyLanguages() {
-  L.configure({ primary: store.settings.language, secondary: store.settings.secondLanguage, extra: store.settings.extraLanguages });
+  L.configure({ primary: store.settings.language, secondary: store.settings.secondLanguage, extra: store.settings.extraLanguages, originalCounts: store.settings.originalCounts });
   I18N.setLocale(I18N.resolveLocale(store.settings.uiLanguage, L.primary()));
 }
 applyLanguages();
@@ -63,9 +66,11 @@ const ctx = {
   sonarr: new ArrClient('sonarr', env.SONARR_URL, apiKey('SONARR')),
 };
 ctx.qbit = new QbitClient({ url: env.QBIT_URL, username: env.QBIT_USERNAME || 'admin', password: env.QBIT_PASSWORD });
+ctx.nzbget = new NzbgetClient({ url: env.NZBGET_URL, username: env.NZBGET_USERNAME, password: env.NZBGET_PASSWORD });
 ctx.notify = new Notifier(ctx, env);
 ctx.inbox = new Inbox(store);
 store.onLog = (entry) => ctx.inbox.fromLog(entry);
+if (store.loadNote) ctx.inbox.fromLog({ level: 'error', msg: store.loadNote }); // stav obnovený ze zálohy / poškozený
 ctx.searcher = new Searcher(ctx);
 ctx.downloads = new Downloads(ctx);
 ctx.merger = new Merger(ctx);
@@ -73,6 +78,7 @@ ctx.dubsync = new DubSync(ctx);
 ctx.langChecker = new LC.LangChecker(ctx);
 ctx.stallGuard = new StallGuard(ctx);
 ctx.seeding = new Seeding(ctx);
+ctx.usenet = new UsenetDonors(ctx);
 ctx.torrentCleanup = new TorrentCleanup(ctx);
 ctx.backups = new Backups(ctx);
 ctx.firstGrab = new FirstGrab(ctx);
@@ -105,8 +111,9 @@ function authorized(req) {
   const h = req.headers.authorization || '';
   if (!h.startsWith('Basic ')) return false;
   const [, pass] = Buffer.from(h.slice(6), 'base64').toString().split(/:(.*)/s);
-  return pass === env.AUTH_PASSWORD;
+  return sameSecret(pass, env.AUTH_PASSWORD);
 }
+const logins = loginGuard(); // špatná hesla podle adresy
 
 function itemView(it) {
   const st = store.settings;
@@ -143,10 +150,12 @@ function overview() {
   items.forEach((i) => tiers[i.current.tier]++);
   return {
     version: require('../package.json').version,
+    repoUrl: `https://github.com/${REPO}`,
     update: ctx.updates.summary(),
     radarr: ctx.radarr.enabled, sonarr: ctx.sonarr.enabled,
     notify: { telegram: ctx.notify.telegram, ntfy: ctx.notify.ntfy },
     qbit: ctx.qbit.enabled,
+    nzbget: ctx.nzbget.enabled,
     speech: speech.available(),
     gpu: { ...gpu.summary(store.settings.useGpu), checking: gpuChecking, lastCheck: store.s.gpuCheck },
     versions: ctx.versions,
@@ -187,8 +196,11 @@ function otherSeasons(p) {
   const keys = new Set(proposalKeys(p));
   const all = libraryItems().filter((x) => x.app === 'sonarr' && x.arrId === it.arrId);
   const have = new Set(all.map((x) => x.season));
-  // Include seasons without files between downloaded seasons (items originate from files) so the overview has no gaps.
-  const missing = Array.from({ length: Math.max(...have) }, (_, i) => i + 1).filter((n) => !have.has(n))
+  // série bez souborů mezi staženými (položky vznikají jen ze souborů) – ať v přehledu není díra. Od první série;
+  // jen u sérií číslovaných rokem (2019, 2021) až od nejnižší stažené, jinak by „chyběly“ i série 1–2018
+  const first = Math.min(...[...have].filter((n) => n > 0));
+  const lo = first >= 1900 ? first : 0;
+  const missing = Array.from({ length: Math.max(0, Math.max(...have) - lo - 1) }, (_, i) => lo + 1 + i).filter((n) => !have.has(n))
     .map((season) => ({ season, tier: null }));
   return [...all.filter((x) => !keys.has(x.key)).map((x) => ({ season: x.season, tier: x.current.tier })), ...missing]
     .sort((a, b) => a.season - b.season);
@@ -199,7 +211,13 @@ const route = (method, pattern, fn) => routes.push({ method, re: new RegExp('^' 
 
 route('GET', '/api/overview', () => overview());
 route('GET', '/api/items', () => libraryItems().map(itemView));
-// First-download proposals are auto-approved – only the download appears in Activity.
+// Jedna položka: otevřený detail mimo Knihovnu se obnovuje každých pár sekund a celý seznam k tomu nepotřebuje
+route('GET', '/api/items/:key', (req, { params }) => {
+  const it = libraryItems().find((x) => x.key === params.key);
+  if (!it) throw Object.assign(new Error(I18N.t('err.itemNotFound')), { status: 404 });
+  return itemView(it);
+});
+// Návrhy prvního stažení se schvalují samy – ukazuje se jen stahování v Aktivitě
 route('GET', '/api/proposals', () => Object.values(store.s.proposals)
   .filter((p) => !p.first && (p.status === 'pending' || Date.now() - Date.parse(p.updatedAt) < 14 * 86400e3))
   .map((p) => ({
@@ -211,7 +229,7 @@ route('GET', '/api/proposals', () => Object.values(store.s.proposals)
   }))
   .sort((a, b) => (a.status === 'pending' ? 0 : 1) - (b.status === 'pending' ? 0 : 1) || String(b.updatedAt).localeCompare(String(a.updatedAt))));
 route('GET', '/api/downloads', () => allJobs().sort((a, b) => (b.active - a.active) || b.grabbedAt - a.grabbedAt).slice(0, 200)
-  .map((j) => ({ ...j, candidate: publicCand(j.candidate), offerPending: store.s.proposals[j.offerProposalId]?.status === 'pending' })));
+  .map((j) => ({ ...j, candidate: publicCand(j.candidate), ...(j.parts && { parts: j.parts.map(publicCand) }), offerPending: store.s.proposals[j.offerProposalId]?.status === 'pending' })));
 route('GET', '/api/log', () => store.s.log.slice(-400).reverse());
 route('GET', '/api/settings', () => ({ settings: store.settings, defaults: DEFAULT_SETTINGS }));
 // Selectable languages (the UI translates names via Intl.DisplayNames) and UI text languages.
@@ -244,6 +262,7 @@ route('PUT', '/api/settings', async (req) => {
   if (pri && pri === sec) throw new Error(I18N.t('settings.err.sameLanguages'));
   const extraBefore = store.settings.extraLanguages;
   const wantedBefore = store.settings.defaultWantedLanguages;
+  const originalBefore = store.settings.originalCounts;
   if ('extraLanguages' in body) {
     const bad = L.parseLangList(body.extraLanguages).unknown;
     if (bad.length) throw new Error(I18N.t('settings.err.unknownLanguage', { code: bad.join(', ') }));
@@ -252,6 +271,7 @@ route('PUT', '/api/settings', async (req) => {
   const { values, errors } = validateSettings(body, store.settings, { uiLanguage: ['auto', ...I18N.LOCALES] });
   if (errors.length) throw Object.assign(new Error(I18N.t('settings.err.invalid', { errors: errors.join('; ') })), { status: 400 });
   Object.assign(store.settings, values);
+  if (updateCheckOff()) store.settings.updateCheck = false; // UPDATE_CHECK=false platí i za běhu, ne až po restartu
   applyLanguages();
   const langsChanged = [store.settings.language, store.settings.secondLanguage].join() !== langsBefore;
   if (langsChanged) resetForLanguages();
@@ -276,11 +296,13 @@ route('PUT', '/api/settings', async (req) => {
     }
     for (const key of inherited) store.s.items[key].lastSearchedAt = null;
   }
+  // The languages of a file mean something else now: work them out again
+  if (!langsChanged && store.settings.originalCounts !== originalBefore) syncLibrary(ctx).catch((e) => store.log('warn', e.message));
   store.save();
   store.log('info', I18N.t('server.settingsSaved'));
-  // New backup retention takes effect immediately, even for existing backups.
-  if (retentionKeys() !== backupRetention) ctx.backups.tick();
-  // First download enabled: remember what is currently missing immediately (Updaterr does not handle these).
+  // Nová retence záloh platí hned, i pro stávající zálohy
+  if (!READ_ONLY && retentionKeys() !== backupRetention) ctx.backups.tick(); // v náhledu se zálohy nemažou
+  // Zapnuté první stažení: hned si zapamatovat, co teď chybí (to se Updaterru netýká)
   if (!READ_ONLY && [store.settings.firstGrab, store.settings.firstGrabMovies, store.settings.firstGrabSeries].join() !== firstGrabWas) {
     if (store.settings.firstGrab) ctx.firstGrab.poke(0); else ctx.firstGrab.poll().catch(() => {});
   }
@@ -378,7 +400,7 @@ route('POST', '/api/items/:key/altaudio', async (req, { params }) => {
   const st = store.settings;
   if (enabled) {
     if (!st.mergeEnabled) throw new Error(I18N.t('server.err.altNeedsMerge'));
-    if (!ctx.qbit.enabled) throw new Error(I18N.t('err.mergeNeedsQbit'));
+    if (!anyClient(ctx)) throw new Error(I18N.t('err.mergeNeedsClient'));
     if (!stagingFor(st, it.app)) throw new Error(I18N.t('err.noStagingDir'));
     if (it.missing || it.current?.truncated || !L.audioVerified(it.current) || !(it.current.langs || []).includes(code)) {
       throw new Error(I18N.t('server.err.altNotInFile', { lang: L.label(code) }));
@@ -524,7 +546,7 @@ route('POST', '/api/proposals/:id/reject', async (req, { params }) => {
   }
   p.updatedAt = new Date().toISOString();
   store.save();
-  return p;
+  return { ...p, candidates: (p.candidates || []).map(publicCand) };
 });
 
 // Allow an unsuitable donor again (a merge using it failed).
@@ -626,7 +648,7 @@ function flushWebhooks() {
     });
 }
 route('POST', '/api/webhook/:app', async (req, { params, query }) => {
-  if (env.WEBHOOK_TOKEN && query.get('token') !== env.WEBHOOK_TOKEN) throw Object.assign(new Error(I18N.t('server.err.badToken')), { status: 401 });
+  if (env.WEBHOOK_TOKEN && !sameSecret(query.get('token'), env.WEBHOOK_TOKEN)) throw Object.assign(new Error(I18N.t('server.err.badToken')), { status: 401 });
   if (!['radarr', 'sonarr'].includes(params.app)) throw Object.assign(new Error(I18N.t('server.err.unknownApp')), { status: 404 });
   const body = await readBody(req);
   const ev = body.eventType;
@@ -654,9 +676,18 @@ const READ_ONLY_ALLOWED = [/^\/api\/settings$/, /^\/api\/sync$/, /^\/api\/items\
 async function handle(req, res) {
   const url = new URL(req.url, 'http://localhost');
   const isPublic = url.pathname.startsWith('/api/webhook/') || url.pathname === '/api/health';
-  if (!isPublic && !authorized(req)) {
-    res.writeHead(401, { 'WWW-Authenticate': 'Basic realm="Updaterr", charset="UTF-8"' });
-    return res.end('Unauthorized');
+  if (!isPublic) {
+    const address = req.socket.remoteAddress || '';
+    if (logins.blocked(address)) {
+      res.writeHead(429, { 'Content-Type': 'text/plain; charset=utf-8', 'Retry-After': '60' });
+      return res.end(I18N.t('server.err.tooManyLogins'));
+    }
+    if (!authorized(req)) {
+      // Počítá se jen pokus s heslem: první dotaz prohlížeče ho ještě nenese
+      if (req.headers.authorization && logins.fail(address)) store.log('warn', I18N.t('server.loginFailed', { address }));
+      res.writeHead(401, { 'WWW-Authenticate': 'Basic realm="Updaterr", charset="UTF-8"' });
+      return res.end('Unauthorized');
+    }
   }
 
   if (url.pathname.startsWith('/api/')) {
@@ -670,6 +701,8 @@ async function handle(req, res) {
       if (!m) continue;
       try {
         const params = Object.fromEntries(Object.entries(m.groups || {}).map(([k, v]) => [k, decodeURIComponent(v)]));
+        // "__proto__" apod. by store.s.items[…] vrátilo Object.prototype a zápis do něj by platil pro všechny objekty
+        if (Object.values(params).some((v) => v in Object.prototype)) return send(res, 404, { error: 'Not found' });
         const out = await r.fn(req, { params, query: url.searchParams });
         return send(res, 200, out ?? { ok: true });
       } catch (e) {
@@ -703,6 +736,9 @@ const server = http.createServer((req, res) => {
 
 // --- Start ------------------------------------------------------------------------
 
+// Nejvýš týden: nad 24,8 dne by časovač Node přetekl a knihovna by se načítala bez přestávky
+const librarySyncMs = () => Math.min(10080, Math.max(5, store.settings.librarySyncMin)) * 60e3;
+
 async function main() {
   if (!ctx.radarr.enabled && !ctx.sonarr.enabled) {
     console.error(I18N.t('server.noArr'));
@@ -731,7 +767,18 @@ async function main() {
       store.log('error', I18N.t('server.qbitUnavailable', { error: e.message }));
     }
   } else {
-    store.log('info', I18N.t('server.qbitNotSet'));
+    store.log('info', I18N.t(ctx.nzbget.enabled ? 'server.qbitNotSetUsenet' : 'server.qbitNotSet'));
+  }
+  // The webhook address is not behind the password: without a token anyone who reaches the port can start searches
+  if (env.AUTH_PASSWORD && !env.WEBHOOK_TOKEN) store.log('warn', I18N.t('server.webhookOpen'));
+  if (ctx.nzbget.enabled) {
+    try {
+      ctx.versions.nzbget = await connectWithWait(() => ctx.nzbget.version(), { deadline, onWait: waiting('NZBGet') });
+      store.log('info', I18N.t('server.nzbgetConnected', { version: ctx.versions.nzbget }));
+      if (await ctx.nzbget.historyOff()) store.log('warn', I18N.t('nzbget.historyOff'));
+    } catch (e) {
+      store.log('error', I18N.t('server.nzbgetUnavailable', { error: e.message }));
+    }
   }
   // New version: shortly after startup, then every hour (GitHub queried at most once per 12 h).
   const updatesTick = () => ctx.updates.tick().catch((e) => store.log('warn', e.message));
@@ -739,7 +786,7 @@ async function main() {
   setInterval(updatesTick, 3600e3).unref();
   if (READ_ONLY) {
     await syncLibrary(ctx);
-    setInterval(() => syncLibrary(ctx).catch((e) => store.log('error', e.message)), Math.max(5, store.settings.librarySyncMin) * 60e3);
+    setInterval(() => syncLibrary(ctx).catch((e) => store.log('error', e.message)), librarySyncMs());
     return;
   }
   if (store.settings.useGpu && speech.available()) checkGpu(I18N.t('server.reason.start')).catch((e) => store.log('warn', I18N.t('server.gpuCheckFailed', { error: e.message })));
@@ -747,7 +794,7 @@ async function main() {
   await syncLibrary(ctx);
   // setTimeout instead of setInterval: interval changes in Settings take effect on the next cycle.
   const librarySync = () => setTimeout(() => syncLibrary(ctx).catch((e) => store.log('error', e.message)).finally(librarySync),
-    Math.max(5, store.settings.librarySyncMin) * 60e3);
+    librarySyncMs());
   librarySync();
   setInterval(() => ctx.searcher.tick().catch((e) => store.log('error', e.message)), 5_000);
   setInterval(() => ctx.downloads.tick().catch((e) => store.log('error', e.message)), 60_000);
@@ -760,6 +807,7 @@ async function main() {
   setInterval(backupsTick, 10 * 60e3);
   setInterval(() => ctx.stallGuard.tick().catch((e) => store.log('error', I18N.t('server.stallError', { error: e.message }))), 60_000);
   setInterval(() => ctx.seeding.tick().catch((e) => store.log('error', I18N.t('server.cleanupError', { error: e.message }))), 5 * 60e3);
+  setInterval(() => ctx.usenet.tick().catch((e) => store.log('error', I18N.t('server.nzbgetError', { error: e.message }))), 5 * 60e3);
   setInterval(() => ctx.torrentCleanup.tick().catch((e) => store.log('error', I18N.t('server.cleanupError', { error: e.message }))), 2 * 60e3);
   // First download for newly added items: check for newly missing items every minute (addition webhook speeds this up).
   const firstGrabError = (e) => store.log('error', I18N.t('server.firstGrabError', { error: e.message }));
@@ -773,18 +821,24 @@ async function main() {
   ctx.notify.pollTelegram();
 }
 
-// Safeguard: errors in asynchronous branches must not crash the entire process.
-process.on('unhandledRejection', (e) => store.log('error', I18N.t('server.unhandledRejection', { error: e?.stack || e })));
-process.on('uncaughtException', (e) => store.log('error', I18N.t('server.uncaughtException', { error: e?.stack || e })));
+// Spouští se jen jako program (node src/server.js); testy si server jen načtou (test/server.test.js)
+if (require.main === module) {
+  // Pojistka: chyba v nějaké asynchronní větvi nesmí shodit celý proces
+  process.on('unhandledRejection', (e) => store.log('error', I18N.t('server.unhandledRejection', { error: e?.stack || e })));
+  process.on('uncaughtException', (e) => store.log('error', I18N.t('server.uncaughtException', { error: e?.stack || e })));
 
-for (const sig of ['SIGINT', 'SIGTERM']) {
-  process.on(sig, () => {
-    try { store.flush(); } catch {}
-    process.exit(0);
+  for (const sig of ['SIGINT', 'SIGTERM']) {
+    process.on(sig, () => {
+      // Web už neběží: když stav zapsat nejde, zůstane to aspoň ve výstupu kontejneru
+      try { store.flush(); } catch (e) { console.error(I18N.t('store.writeFailed', { error: e.message })); }
+      process.exit(0);
+    });
+  }
+
+  main().catch((e) => {
+    console.error(e);
+    process.exit(1);
   });
 }
 
-main().catch((e) => {
-  console.error(e);
-  process.exit(1);
-});
+module.exports = { server, handle, ctx, otherSeasons };

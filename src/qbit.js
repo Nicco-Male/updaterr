@@ -112,16 +112,6 @@ class QbitClient {
     return this.req('torrents/filePrio', { method: 'POST', form: new URLSearchParams({ hash, id: ids.join('|'), priority: String(priority) }) });
   }
 
-  /**
-   * Sequential downloading + first/last piece priority (start of video first); now only used to disable them for older jobs.
-   * The API can only toggle them, so use state `t` from torrents/info (seq_dl, f_l_piece_prio).
-   */
-  async prioritizeStart(t, on) {
-    const form = () => new URLSearchParams({ hashes: t.hash });
-    if (Boolean(t.seq_dl) !== on) await this.req('torrents/toggleSequentialDownload', { method: 'POST', form: form() });
-    if (Boolean(t.f_l_piece_prio) !== on) await this.req('torrents/toggleFirstLastPiecePrio', { method: 'POST', form: form() });
-  }
-
   // qBittorrent 5: stop/start, qBittorrent 4: pause/resume
   async stop(hashes) { return this.v4Fallback('torrents/stop', 'torrents/pause', hashes); }
   async start(hashes) { return this.v4Fallback('torrents/start', 'torrents/resume', hashes); }

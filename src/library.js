@@ -20,11 +20,13 @@ function fileState(file, origLang) {
     // MediaInfo gives no information ("und") → at least use what Radarr/Sonarr parsed from the name.
     const names = (file?.languages || []).map((l) => l.name);
     const codes = names.map((n) => LANGS.fromArrName(n));
-    audio = { pri: codes.includes(L.primary()), sec: codes.includes(L.secondary()), known: false, raw: names.join('/').toLowerCase() };
+    // nenastavený jazyk (null) se nesmí potkat s neznámým názvem („Unknown“ → null)
+    const has = (code) => Boolean(code) && codes.includes(code);
+    audio = { pri: has(L.primary()), sec: has(L.secondary()), langs: codes.filter(Boolean), known: false, raw: names.join('/').toLowerCase() };
     source = 'nazev';
   }
   return {
-    tier: L.tierOf(audio, origLang),
+    tier: L.fileTier(audio, origLang),
     audio: audio.raw || '?',
     audioSource: source,
     // Additional dubbing languages missing from the file – only when track languages are known from the file (not guessed from its name).
@@ -165,9 +167,13 @@ async function syncLibrary(ctx) {
       for (const [key, it] of Object.entries(store.s.items)) {
         if (it.missing && key.startsWith(name + ':') && !seen.has(key) && ctx.firstGrab?.tracked(key)) seen.add(key);
       }
-      // Discard items removed from Radarr/Sonarr (deleted movies/seasons).
+      // Položky, které z Radarru/Sonarru zmizely (smazané filmy/série), zahodit
+      const fg = store.s.firstGrab?.primed?.[name] ? store.s.firstGrab : null;
       for (const key of Object.keys(store.s.items)) {
-        if (key.startsWith(name + ':') && !seen.has(key)) delete store.s.items[key];
+        if (!key.startsWith(name + ':') || seen.has(key)) continue;
+        // Soubor měla a už nemá (smazaný): první stažení (firstgrab.js detectNew) ji nesmí brát jako nově přidanou
+        if (fg && !store.s.items[key].missing) (fg.known ??= {})[key] ??= Date.now();
+        delete store.s.items[key];
       }
       const auto = store.settings.autoWatchNew === 'auto';
       for (const it of W.autoWatchNew(store, name, prevKeys, seen)) {
@@ -199,4 +205,4 @@ async function refreshItem(ctx, item) {
   return { ...st, mediaInfoKnown: st.audioSource === 'mediainfo' };
 }
 
-module.exports = { syncLibrary, refreshItem, fileState, seasonState, minCodec, posterOf, parseRunTime, truncationOf, TRUNCATED_RATIO };
+module.exports = { syncLibrary, refreshItem, fileState, seasonState, minCodec, posterOf, parseRunTime, truncationOf };

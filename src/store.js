@@ -5,6 +5,7 @@ const crypto = require('node:crypto');
 const { t } = require('./i18n');
 
 const env = process.env;
+const updateCheckOff = () => /^(0|false|no|off)$/i.test(env.UPDATE_CHECK || '');
 
 const DEFAULT_SETTINGS = {
   // Languages (ISO 639-1, see languages.js): desired dubbing and secondary language (usually the original). Without a primary
@@ -13,6 +14,9 @@ const DEFAULT_SETTINGS = {
   secondLanguage: env.SECOND_LANGUAGE || 'en',
   defaultWantedLanguages: 'both',
   // Additional dubbing languages (comma-separated codes, e.g. "es,de") are supplied only by adding audio tracks.
+  // A file with the audio of its original language needs no second language (Korean film: Korean + dub is complete)
+  originalCounts: /^(1|true|yes|on)$/i.test(env.ORIGINAL_COUNTS || ''),
+  // Další dabingové jazyky (kódy oddělené čárkou, např. "es,de") – doplňují se jen přidáním zvukové stopy
   extraLanguages: env.EXTRA_LANGUAGES || '',
   uiLanguage: env.UI_LANGUAGE || 'auto', // auto = follow the primary language if a translation exists; otherwise English
   scannerEnabled: true,       // automatically scan the library
@@ -50,10 +54,10 @@ const DEFAULT_SETTINGS = {
   seedRespectIndexer: false,  // delete completed torrents only after meeting indexer seeding requirements (Radarr/Sonarr from Prowlarr)
   notifyProposals: true,
   notifyDownloads: true,
-  notifyUpdates: true,        // notify Telegram/ntfy of a new Updaterr release (always shown in the web notification bell)
-  // Check for a new release (updates.js): one request to the GitHub project releases, with no installation details
-  updateCheck: !/^(0|false|no|off)$/i.test(env.UPDATE_CHECK || ''),
-  // Merge tracks: download only the missing language and add it to the existing file
+  notifyUpdates: true,        // nová verze Updaterru i do Telegramu/ntfy (ve zvonku ve webu je vždy)
+  // Kontrola nové verze (updates.js): jediný dotaz na vydání projektu na GitHubu, bez údajů o instalaci
+  updateCheck: !updateCheckOff(),
+  // Slučování stop: stáhnout jen chybějící jazyk a přidat ho do stávajícího souboru
   mergeEnabled: true,
   mergeOnly: false,           // audio additions only: never suggest whole-file replacement (Radarr/Sonarr manage video quality)
   mergePrimaryDefault: true,  // make the added primary-language track the default
@@ -71,8 +75,9 @@ const DEFAULT_SETTINGS = {
   // filesystem as its media so that backups can be hardlinked and imports are instant renames.
   stagingDirRadarr: env.STAGING_DIR_RADARR || '',
   stagingDirSonarr: env.STAGING_DIR_SONARR || '',
-  qbitCategory: 'updaterr',
-  // Watched items (set per movie or series): more frequent checks and automatic upgrades
+  qbitCategory: env.QBIT_CATEGORY || 'updaterr',
+  nzbgetCategory: env.NZBGET_CATEGORY || 'updaterr', // kategorie donorů z Usenetu v NZBGetu
+  // Hlídané položky (nastavují se u filmu/seriálu): kontrola častěji + automatický upgrade
   watchIntervalDays: 2,
   autoWatchNew: 'off',        // off | auto | ask: watch newly added movies and series automatically (watch.js)
   // First download of newly added items (firstgrab.js): Updaterr chooses the release instead of Radarr/Sonarr
@@ -95,7 +100,7 @@ const DEFAULT_SETTINGS = {
 // Settings bounds (same as the web UI): zero is invalid where nonsensical, e.g. stallHours 0 immediately
 // marks every download dead; qbitStallMin 0 stops everything temporarily disconnected; searchIntervalSec 0 overloads indexers.
 const SETTING_LIMITS = {
-  searchIntervalSec: [10], maxSearchesPerDay: [1], recheckDays: [1], watchIntervalDays: [1], librarySyncMin: [5],
+  searchIntervalSec: [10], maxSearchesPerDay: [1], recheckDays: [1], watchIntervalDays: [1], librarySyncMin: [5, 10080],
   maxMovieSizeGB: [1], maxEpisodeSizeGB: [0.5], candidatesPerProposal: [1, 20], maxEpisodeSetParts: [2],
   autoMinSeeders: [1], stallHours: [1], maxRetries: [1, 10], qbitStallMin: [5], qbitStallRetryMin: [15],
   mergeMaxDonorGB: [1], mergeMaxOffsetSec: [1, 600], syncCheckPauseSec: [10], syncWarnMs: [20],
@@ -154,15 +159,19 @@ const EMPTY_STATE = () => ({
   wantLangs: {},              // { "sonarr:<seriesId>" | "radarr:<movieId>": ["pri"] } - explicit wanted-language slots (pri/sec)
   wantCodec: {},              // { "sonarr:<seriesId>" | "radarr:<movieId>": "hevc" | "av1" } - wanted newer video format
   ignoredGuids: {},
-  seedHolds: {},              // { [hash]: { label, title, ratio, minutes, dir, since } } - torrents awaiting completion of seeding (seeding.js)
-  badDonors: {},              // { [id]: { itemKey, title, hashes, guids, reason, jobs } } - donors whose merge failed (merge.js)
-  groupSnooze: {},            // { "sonarr:<id>:multi": ISO date } - rejected multi-season packs
+  nzbRemovals: {},            // { [tag]: { id, tag, label, title, dirs, since } } – donory, které NZBGet ještě nesmazal (usenet.js)
+  seedHolds: {},              // { [hash]: { label, title, ratio, minutes, dir, since } } – torrenty čekající na doseedování (seeding.js)
+  badDonors: {},              // { [id]: { itemKey, title, hashes, guids, reason, jobs } } – donory, se kterými sloučení neprošlo (merge.js)
+  groupSnooze: {},            // { "sonarr:<id>:multi": ISO datum } – odmítnuté balíky více sérií
   searchCounter: { day: '', count: 0 },
   notifications: [],          // web notification centre (inbox.js)
   log: [],
 });
 
-const ENV_ONLY = { stagingDir: 'STAGING_DIR', stagingDirRadarr: 'STAGING_DIR_RADARR', stagingDirSonarr: 'STAGING_DIR_SONARR' };
+const ENV_ONLY = {
+  stagingDir: 'STAGING_DIR', stagingDirRadarr: 'STAGING_DIR_RADARR', stagingDirSonarr: 'STAGING_DIR_SONARR',
+  qbitCategory: 'QBIT_CATEGORY', nzbgetCategory: 'NZBGET_CATEGORY',
+};
 
 class Store {
   constructor(dir) {
@@ -179,7 +188,11 @@ class Store {
       this.state.settings = { ...DEFAULT_SETTINGS, ...(loaded.settings || {}) };
       // Set environment variables (STAGING_DIR*) take precedence over stored values
       for (const [k, name] of Object.entries(ENV_ONLY)) if (env[name]) this.state.settings[k] = env[name];
+      // Uložené nastavení jinak výchozí hodnoty z prostředí přebije: UPDATE_CHECK=false platí vždy, jazyk dokud není vybraný
+      if (updateCheckOff()) this.state.settings.updateCheck = false;
+      if (!this.state.settings.language && env.PRIMARY_LANGUAGE) this.state.settings.language = env.PRIMARY_LANGUAGE;
     }
+    this.loadNote = note; // server ji pošle i do zvonku: v tuhle chvíli log ještě nikdo neposlouchá
     if (note) this.log('error', note);
   }
 
@@ -209,21 +222,33 @@ class Store {
   get s() { return this.state; }
   get settings() { return this.state.settings; }
 
-  save() {
-    if (this.timer) return;
+  // Řádek logu (log) čeká déle než běžná změna, ať se kvůli němu celý stav nepřepisuje pořád; dřívější termín vyhrává
+  save(delayMs = 2000) {
+    const at = Date.now() + delayMs;
+    if (this.timer && this.timerAt <= at) return;
+    clearTimeout(this.timer);
+    this.timerAt = at;
     this.timer = setTimeout(() => {
       this.timer = null;
-      this.write().catch((e) => console.error(t('store.writeFailed', { error: e.message })));
-    }, 2000);
+      this.write().catch((e) => this.writeFailed(e));
+    }, delayMs);
     this.timer.unref?.();
   }
 
-  // Asynchronous writes: the event loop must never wait for disk I/O. Media is on a shared HDD pool,
-  // where audio extraction (ffmpeg/Whisper) can freeze I/O for several minutes. A blocked writeFileSync
-  // would then freeze the entire server including /api/health, leading the liveness probe to kill the container.
-  // Writes run concurrently with request handling; state changes during a write trigger another write (dirty).
-  // A temporary file is flushed with fsync (avoid an empty file after power loss); the previous version remains
-  // as state.json.bak and is loaded if the new version is still unreadable.
+  // Do logu a zvonku jen jednou: log sám plánuje další zápis, stejná chyba (složka bez práv, plný disk) by se hlásila dokola
+  writeFailed(e) {
+    const msg = t('store.writeFailed', { error: e.message });
+    if (this.writeError === e.message) { console.error(msg); return; }
+    this.writeError = e.message;
+    this.log('error', msg);
+  }
+
+  // Asynchronní zápis: event loop nesmí nikdy čekat na disk. Média leží na sdíleném HDD poolu,
+  // kde extrakce zvuku (ffmpeg/whisper) umí I/O na dlouhé minuty zamrazit – zamrzlý writeFileSync
+  // tehdy zablokoval celý server včetně /api/health a liveness probe kontejner zabila. Zápis běží
+  // souběžně s obsluhou požadavků; změna stavu uprostřed zápisu se zapíše hned znovu (dirty).
+  // Dočasný soubor s fsync (po výpadku proudu nezůstane prázdný soubor); předchozí verze zůstává
+  // jako state.json.bak – kdyby se nová přesto nedala přečíst, načte se ta.
   async write() {
     if (this.writing) { this.dirty = true; return; }
     this.writing = true;
@@ -240,6 +265,7 @@ class Store {
         }
         await fs.promises.rename(this.file, this.bak).catch((e) => { if (e.code !== 'ENOENT') throw e; });
         await fs.promises.rename(tmp, this.file);
+        this.writeError = null;
         try {
           const dh = await fs.promises.open(this.dir, 'r');
           try { await dh.sync(); } finally { await dh.close(); }
@@ -255,7 +281,7 @@ class Store {
   flush() {
     clearTimeout(this.timer);
     this.timer = null;
-    const tmp = this.file + '.tmp';
+    const tmp = this.file + '.tmp-exit'; // vlastní soubor: do .tmp může ještě dobíhat asynchronní zápis
     const fd = fs.openSync(tmp, 'w');
     try {
       fs.writeSync(fd, JSON.stringify(this.state));
@@ -296,6 +322,8 @@ class Store {
       if (!Number.isFinite(ts)) s.ignoredGuids[guid] = now; // unknown date: count from now
       else if (ts < guidCutoff) { delete s.ignoredGuids[guid]; n++; }
     }
+    // Donor, jehož torrent se jen nestáhl (mrtvý, chyba klienta), není nevhodný navždy – obsah mohl být v pořádku
+    for (const [id, b] of Object.entries(s.badDonors || {})) if (b.code === 'torrent' && b.at < guidCutoff) { delete s.badDonors[id]; n++; }
     this.save();
     return n;
   }
@@ -305,8 +333,8 @@ class Store {
     this.state.log.push(entry);
     if (this.state.log.length > 1000) this.state.log.splice(0, this.state.log.length - 1000);
     console.log(`[${entry.t}] ${level.toUpperCase()} ${msg}`);
-    this.save();
-    if (this.onLog) try { this.onLog(entry); } catch { /* notification failures must not break logging */ }
+    this.save(30_000);
+    if (this.onLog) try { this.onLog(entry); } catch { /* notifikace nesmí shodit logování */ }
   }
 
   // Daily search limit
@@ -385,4 +413,4 @@ function anyStaging(settings) {
   return Boolean(settings.stagingDir || settings.stagingDirRadarr || settings.stagingDirSonarr);
 }
 
-module.exports = { Store, DEFAULT_SETTINGS, newId, migrate, validateSettings, compactProposal, stagingFor, anyStaging };
+module.exports = { Store, DEFAULT_SETTINGS, newId, migrate, validateSettings, compactProposal, stagingFor, anyStaging, updateCheckOff };

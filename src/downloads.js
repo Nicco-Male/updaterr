@@ -118,6 +118,9 @@ class Downloads {
 
     if (Date.now() - (cand.searchedAt || p.searchedAt || 0) > FRESH_MS) cand = await this.refreshCandidate(p, idx, cand, item, label);
 
+    if ((auto || retryOf) && targets.some((target) => !W.preservesSecondary(store, target, cand))) {
+      throw new Error('Automatic replacement may discard existing secondary audio; review the proposal.');
+    }
     const client = this.client(item.app);
     let parts;
     if (cand.set) {
@@ -331,7 +334,6 @@ class Downloads {
       }
       // Queued in the client, manually stopped, or client unavailable: do not count as "no progress".
       if (WAITING.test(q.status || '')) part.lastProgressAt = now;
-      part.queueState = q.trackedDownloadState || q.status;
       part.message = (q.statusMessages || []).flatMap((m) => m.messages || [m.title]).filter(Boolean).join(' · ') || q.errorMessage || '';
       part.timeleft = q.timeleft || null;
 
@@ -355,12 +357,12 @@ class Downloads {
       if (!blocked || now - part.completedAt <= 2 * 60e3) continue;
       // Without forced import, count from completion; otherwise a blocked import could remain indefinitely.
       const blockedSince = part.forceImportAt || (!st.forceImport && part.completedAt);
-      if (!blockedSince) {
+      if (!blockedSince && !(part.forceImportRetryAt > now)) {
         await this.forceImport(d, part);
       } else if (part.forceImportAt && now - part.forceImportAt > 5 * 60e3 && parts.length === 1 && Object.keys(await this.changedTargets(d)).length && !(await this.importRunning(d, part))) {
         // Forced import completed, only the remainder stays queued (e.g. seasons of a pack that we are not replacing).
         await this.dismiss(d, part, t('download.importedRest'));
-      } else if (now - blockedSince > 15 * 60e3) {
+      } else if (now - (blockedSince || part.completedAt) > 15 * 60e3) { // i když se vynucený import jen nedaří spustit
         part.state = 'blocked';
         if (!d.blockedNotified) {
           d.blockedNotified = true;
@@ -382,7 +384,7 @@ class Downloads {
     const states = alive.map((x) => x.state);
     d.state = ['downloading', 'blocked', 'importing', 'grabbed'].find((s) => states.includes(s)) || d.state;
     if (parts.length === 1) {
-      Object.assign(d, { queueId: parts[0].queueId, downloadId: parts[0].downloadId, queueState: parts[0].queueState, timeleft: parts[0].timeleft });
+      Object.assign(d, { queueId: parts[0].queueId, downloadId: parts[0].downloadId, timeleft: parts[0].timeleft });
       if (d.state !== 'blocked' || !d.message) d.message = parts[0].message || '';
     } else {
       const failed = parts.length - alive.length;
@@ -617,8 +619,10 @@ class Downloads {
     try {
       const cmd = await this.client(d.app).get(`/command/${part.forceImportCmd}`);
       return ['queued', 'started'].includes(cmd?.status);
-    } catch {
-      return false; // Radarr/Sonarr has forgotten the command (restart): it finished
+    } catch (e) {
+      // 404 = příkaz už Radarr/Sonarr zapomněl (restart) – doběhl. Jiná chyba (timeout při kopírování) nic neříká:
+      // brát jako běžící, jinak by úklid smazal torrent i se soubory, které se ještě importují.
+      return e.status !== 404;
     }
   }
 
@@ -640,7 +644,9 @@ class Downloads {
     part.forceImportAt = Date.now();
     const client = this.client(d.app);
     const downloadId = part.downloadId || part.queueDownloadId;
-    const list = await client.manualImportList(downloadId);
+    // Chyba Radarru/Sonarru (timeout, restart) není pokus o import: zkusit za chvíli znovu, ne až za 6 h
+    const retryLater = (e) => { delete part.forceImportAt; part.forceImportRetryAt = Date.now() + 10 * 60e3; throw e; };
+    const list = await client.manualImportList(downloadId).catch(retryLater);
     const unparsed = (f) => d.app === 'radarr' && reasons(f).some((r) => PARSE_REJECTION.test(r));
     const pack = d.seasons?.length > 1;
     let usable = list.filter((f) => {
@@ -671,7 +677,7 @@ class Downloads {
       return;
     }
     const files = usable.map((f) => this.importFile(d, f, downloadId));
-    const cmd = await client.command({ name: 'ManualImport', importMode: 'auto', files });
+    const cmd = await client.command({ name: 'ManualImport', importMode: 'auto', files }).catch(retryLater);
     part.forceImportCmd = cmd?.id ?? null;
     store.log('info', t('download.forcing', {
       label: d.label, app: d.app, count: files.length,
@@ -706,31 +712,45 @@ class Downloads {
     store.log('warn', t('download.blocked', { label: d.label, reason }));
 
     const item = store.s.items[d.itemKey];
-    if (item && st.retryOnStall && d.attempt < st.maxRetries) {
-      try {
-        const res = await searchItem(this.ctx, item, { reason: t('download.reason.replacement'), silent: true });
-        const next = d.groupKey ? res.groupProposal : res.proposal;
-        if (next) {
-          const r = await this.ctx.grab(next.id, 0, { retryOf: d });
-          d.replacedBy = r.id;
-          // Otherwise original proposal would remain "downloading" forever (and could not be rejected).
-          const old = store.s.proposals[d.proposalId];
-          if (old && old.id !== next.id && old.downloadId === d.id && old.status === 'grabbed') {
-            Object.assign(old, { status: 'expired', note: `nahrazeno: ${reason}`, updatedAt: new Date().toISOString() });
+    // První stažení: položku bez souboru teď nedrží žádné stahování – načtení knihovny by ji během hledání náhrady smazalo
+    const held = d.first ? d.itemKeys || [d.itemKey] : [];
+    for (const k of held) this.ctx.firstGrab.holding?.add(k);
+    try {
+      if (item && st.retryOnStall && d.attempt < st.maxRetries) {
+        try {
+          const res = await searchItem(this.ctx, item, { reason: t('download.reason.replacement'), silent: true });
+          const next = d.groupKey ? res.groupProposal : res.proposal;
+          if (next && !retryNeedsApproval(next.candidates?.[0], d.candidate, store, item)) {
+            const r = await this.ctx.grab(next.id, 0, { retryOf: d });
+            d.replacedBy = r.id;
+            // Původní návrh by jinak navždy visel jako „stahuje se“ (a nešel by odmítnout)
+            const old = store.s.proposals[d.proposalId];
+            if (old && old.id !== next.id && old.downloadId === d.id && old.status === 'grabbed') {
+              Object.assign(old, { status: 'expired', note: `nahrazeno: ${reason}`, updatedAt: new Date().toISOString() });
+            }
+            if (d.first) await this.returnUncovered(d, r, reason);
+            return true;
           }
-          if (d.first) await this.returnUncovered(d, r, reason);
-          return true;
+          d.message += t('download.noAlternative');
+        } catch (e) {
+          d.message += t('download.replacementFailed', { error: e.message });
         }
-        d.message += t('download.noAlternative');
-      } catch (e) {
-        d.message += t('download.replacementFailed', { error: e.message });
       }
+      if (d.first) await this.ctx.firstGrab.giveUp(d, t('download.giveUp.failed', { reason }));
+      else reopenProposal(this.ctx, d, { dropGuid: d.guid, note: t('common.prevAttemptFailed', { reason }) });
+    } finally {
+      for (const k of held) this.ctx.firstGrab.holding?.delete(k);
     }
-    if (d.first) await this.ctx.firstGrab.giveUp(d, t('download.giveUp.failed', { reason }));
-    else reopenProposal(this.ctx, d, { dropGuid: d.guid, note: t('common.prevAttemptFailed', { reason }) });
     notify.download(d, 'failed').catch(() => {});
     return true;
   }
 }
 
-module.exports = { Downloads };
+// Co samo nestáhne ani automat (jiná verze filmu, zhoršení, alternativní stopa, sada epizod, horší rozlišení – watch.js autoAllowed), nestáhne
+// ani náhradní pokus po selhání, leda to člověk schválil už u původního stahování. Návrh pak zůstane ke schválení.
+function retryNeedsApproval(c, was, store, item) {
+  if (c && store && item && !W.preservesSecondary(store, item, c)) return true;
+  return Boolean(c) && ((c.kind === 'cutmatch' && was?.kind !== 'cutmatch') || ['otherEdition', 'otherCut', 'worsens', 'altAudio', 'set', 'lowerRes'].some((k) => c[k] && !was?.[k]));
+}
+
+module.exports = { Downloads, retryNeedsApproval };
